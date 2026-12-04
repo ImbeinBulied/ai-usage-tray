@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Priority section alternatives (mock)</title>
+<style>
+  body { background:#141615; color:#dfe1de; font-family:"Segoe UI",sans-serif; display:flex; gap:24px; padding:24px; flex-wrap:wrap; }
+  .card { width:370px; background:#202222; border:1px solid #505450; padding:13px 13px 15px; }
+  h2 { font-size:13px; margin:0 0 4px; color:#b6b9b5; font-weight:600; }
+  h3 { font-size:15px; margin:18px 0 8px; color:#b6b9b5; font-weight:600; }
+  .sub { font-size:11px; color:#9aa09c; }
+  .row { padding:10px 0; border-top:1px solid #3b3f3d; }
+  .row .top { display:flex; justify-content:space-between; align-items:baseline; }
+  .name { font-size:13px; font-weight:700; }
+  .pct { font-size:26px; font-weight:400; }
+  .bar { height:10px; background:#3b3f3d; margin-top:8px; position:relative; }
+  .bar > i { display:block; height:100%; }
+  .tick { position:absolute; top:-3px; bottom:-3px; width:2px; background:#fff; }
+  .meta { display:flex; justify-content:space-between; font-size:10.5px; margin-top:5px; }
+  .cols3 { display:flex; }
+  .col { flex:1; text-align:center; }
+  .col + .col { border-left:1px solid #3b3f3d; }
+  .bignum { font-size:38px; font-weight:400; font-family:Cambria,serif; }
+  .ringwrap { position:relative; width:110px; height:110px; margin:2px auto; }
+  .ringwrap .c { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-size:24px; font-family:Cambria,serif; }
+  .foot { margin-top:10px; padding-top:8px; border-top:2px solid #505450; font-size:11px; color:#9aa09c; display:flex; justify-content:space-between;}
+  .btn { background:#dfe1de; color:#202222; padding:3px 12px; font-size:11px; font-weight:700;}
+</style></head><body>
+
+<div class="card">
+  <h2>A — Ledger rows (matches the section below)</h2>
+  <div class="sub">Full-width rows, one per priority window.</div>
+  <div class="row"><div class="top"><span class="name" style="color:#8fb8dd">Codex · Weekly</span><span class="pct">88%</span></div>
+    <div class="bar"><i style="width:88%;background:#4f86b8"></i><span class="tick" style="left:86%"></span></div>
+    <div class="meta"><span style="color:#9ecbff">On pace</span><span>Resets Dec 10 · 2.3% left today</span></div></div>
+  <div class="row"><div class="top"><span class="name" style="color:#8fd0a8">OpenCode Go · Monthly</span><span class="pct">26%</span></div>
+    <div class="bar"><i style="width:26%;background:#4da36f"></i><span class="tick" style="left:23%"></span></div>
+    <div class="meta"><span style="color:#9ecbff">On pace</span><span>Resets Dec 10 · 2.7% left today</span></div></div>
+  <div class="row"><div class="top"><span class="name" style="color:#c9a9e8">Gemini · Weekly</span><span class="pct">72%</span></div>
+    <div class="bar"><i style="width:72%;background:#9a72c9"></i><span class="tick" style="left:58%"></span></div>
+    <div class="meta"><span style="color:#9bc79b">0.8% under pace</span><span>Resets Dec 8 · 15.1% left today</span></div></div>
+  <div class="foot"><span>Checked 16:24</span><span class="btn">Refresh</span></div>
+</div>
+
+<div class="card">
+  <h2>B — Ring gauges</h2>
+  <div class="sub">One ring per window, % in the middle, notch = daily budget.</div>
+  <div class="cols3">
+    <div class="col"><div class="name" style="color:#8fb8dd">Codex</div><div class="sub">Weekly</div>
+      <div class="ringwrap"><svg width="110" height="110"><circle cx="55" cy="55" r="44" fill="none" stroke="#3b3f3d" stroke-width="10"/><circle cx="55" cy="55" r="44" fill="none" stroke="#4f86b8" stroke-width="10" stroke-dasharray="243 276.5" transform="rotate(-90 55 55)" stroke-linecap="round"/><line x1="55" y1="11" x2="55" y2="22" stroke="#fff" stroke-width="2" transform="rotate(309 55 55)"/></svg><span class="c">88%</span></div>
+      <div class="sub" style="color:#9ecbff">On pace</div><div class="sub">Dec 10</div></div>
+    <div class="col"><div class="name" style="color:#8fd0a8">OpenCode Go</div><div class="sub">Monthly</div>
+      <div class="ringwrap"><svg width="110" height="110"><circle cx="55" cy="55" r="44" fill="none" stroke="#3b3f3d" stroke-width="10"/><circle cx="55" cy="55" r="44" fill="none" stroke="#4da36f" stroke-width="10" stroke-dasharray="72 276.5" transform="rotate(-90 55 55)" stroke-linecap="round"/><line x1="55" y1="11" x2="55" y2="22" stroke="#fff" stroke-width="2" transform="rotate(82 55 55)"/></svg><span class="c">26%</span></div>
+      <div class="sub" style="color:#9ecbff">On pace</div><div class="sub">Dec 10</div></div>
+    <div class="col"><div class="name" style="color:#c9a9e8">Gemini</div><div class="sub">Weekly</div>
+      <div class="ringwrap"><svg width="110" height="110"><circle cx="55" cy="55" r="44" fill="none" stroke="#3b3f3d" stroke-width="10"/><circle cx="55" cy="55" r="44" fill="none" stroke="#9a72c9" stroke-width="10" stroke-dasharray="199 276.5" transform="rotate(-90 55 55)" stroke-linecap="round"/><line x1="55" y1="11" x2="55" y2="22" stroke="#fff" stroke-width="2" transform="rotate(209 55 55)"/></svg><span class="c">72%</span></div>
+      <div class="sub" style="color:#9bc79b">0.8% under</div><div class="sub">Dec 8</div></div>
+  </div>
+  <div class="foot"><span>Checked 16:24</span><span class="btn">Refresh</span></div>
+</div>
+
+<div class="card">
+  <h2>C — Typographic, no bars</h2>
+  <div class="sub">Numbers do the talking; one pace line each.</div>
+  <div class="cols3" style="margin-top:6px">
+    <div class="col"><div class="name" style="color:#8fb8dd">Codex</div><div class="sub">Weekly</div>
+      <div class="bignum">88%</div><div class="sub" style="color:#9ecbff">On pace</div>
+      <div class="sub">2.3% today</div><div class="sub">Dec 10</div></div>
+    <div class="col"><div class="name" style="color:#8fd0a8">OpenCode Go</div><div class="sub">Monthly</div>
+      <div class="bignum">26%</div><div class="sub" style="color:#9ecbff">On pace</div>
+      <div class="sub">2.7% today</div><div class="sub">Dec 10</div></div>
+    <div class="col"><div class="name" style="color:#c9a9e8">Gemini</div><div class="sub">Weekly</div>
+      <div class="bignum">72%</div><div class="sub" style="color:#9bc79b">0.8% under</div>
+      <div class="sub">15.1% today</div><div class="sub">Dec 8</div></div>
+  </div>
+  <div class="foot"><span>Checked 16:24</span><span class="btn">Refresh</span></div>
+</div>
+
+</body></html>

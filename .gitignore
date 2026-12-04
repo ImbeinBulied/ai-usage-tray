@@ -1,0 +1,16 @@
+# Workspace-local Go toolchain and SDK archive (reinstall via work/ scripts)
+work/go/
+*.zip
+
+# Vendored reference repos (hundreds of MB, not ours to publish)
+work/t3-reference/
+
+# Built binaries and editor backups (rebuild with work\go\bin\go.exe)
+*.exe
+*.exe~
+
+# Editor / OS junk
+.vscode/
+*.tmp
+Thumbs.db
+Desktop.ini

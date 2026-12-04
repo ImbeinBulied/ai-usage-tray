@@ -1,0 +1,633 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+var user = syscall.NewLazyDLL("user32.dll")
+var gdi = syscall.NewLazyDLL("gdi32.dll")
+var kernel = syscall.NewLazyDLL("kernel32.dll")
+var up = map[string]*syscall.LazyProc{}
+var gp = map[string]*syscall.LazyProc{}
+var kp = map[string]*syscall.LazyProc{}
+
+func call(d *syscall.LazyDLL, cache map[string]*syscall.LazyProc, name string, args ...uintptr) uintptr {
+	p := cache[name]
+	if p == nil {
+		p = d.NewProc(name)
+		cache[name] = p
+	}
+	r, _, _ := p.Call(args...)
+	return r
+}
+
+//go:uintptrescapes
+func u(n string, a ...uintptr) uintptr { return call(user, up, n, a...) }
+
+//go:uintptrescapes
+func g(n string, a ...uintptr) uintptr { return call(gdi, gp, n, a...) }
+
+//go:uintptrescapes
+func k(n string, a ...uintptr) uintptr { return call(kernel, kp, n, a...) }
+func wide(s string) *uint16            { p, _ := syscall.UTF16PtrFromString(s); return p }
+
+type point struct{ X, Y int32 }
+type rect struct{ L, T, R, B int32 }
+
+func (r rect) contains(p point) bool { return p.X >= r.L && p.X < r.R && p.Y >= r.T && p.Y < r.B }
+
+type message struct {
+	Window  uintptr
+	ID      uint32
+	W, L    uintptr
+	Time    uint32
+	Point   point
+	Private uint32
+}
+type paint struct {
+	DC              uintptr
+	Erase           int32
+	Area            rect
+	Restore, Update int32
+	Reserved        [32]byte
+}
+type windowClass struct {
+	Style                              uint32
+	Proc                               uintptr
+	ClassExtra, WindowExtra            int32
+	Instance, Icon, Cursor, Background uintptr
+	Menu, Name                         *uint16
+}
+type monitorInfo struct {
+	Size         uint32
+	Screen, Work rect
+	Flags        uint32
+}
+type memoryStatus struct {
+	Size, Load                                                                                                        uint32
+	TotalPhysical, AvailablePhysical, TotalCommit, AvailableCommit, TotalVirtual, AvailableVirtual, AvailableExtended uint64
+}
+type refreshResult struct {
+	Data    quotas
+	Success [3]bool
+}
+
+var (
+	launch, dashboard, preview                  uintptr
+	dashboardOpen, hoverOpen, dragging, pressed bool
+	dragOrigin, buttonOrigin                    point
+	data                                        = quotas{}
+	inbox                                       = make(chan refreshResult, 1)
+	refreshing                                  bool
+	lastChecked                                 time.Time
+	nextRefresh                                 time.Time
+	status                                      = "Loading usage…"
+	period, remainingPeriod, alertPeriod        string
+	lastMinute                                  int64 = -1
+	fonts                                             = map[string]uintptr{}
+	positionFile                                string
+)
+
+const (
+	width = 370
+
+	actionY        = 541
+	height         = actionY + 23
+	iconSize       = 30
+	hoverWidth     = 306
+	hoverHeight    = 356
+	refreshMessage = 0x8001
+	doneMessage    = 0x8002
+	launcherClass  = "CodexUsageTrayGoWindow"
+	dashboardClass = "CodexUsageTrayGoDashboard"
+	previewClass   = "CodexUsageTrayGoHover"
+)
+
+func cursor() point { var p point; u("GetCursorPos", uintptr(unsafe.Pointer(&p))); return p }
+func bounds(hwnd uintptr) rect {
+	var r rect
+	u("GetWindowRect", hwnd, uintptr(unsafe.Pointer(&r)))
+	return r
+}
+func workArea(r rect) rect {
+	h := u("MonitorFromRect", uintptr(unsafe.Pointer(&r)), 2)
+	m := monitorInfo{Size: uint32(unsafe.Sizeof(monitorInfo{}))}
+	if u("GetMonitorInfoW", h, uintptr(unsafe.Pointer(&m))) == 0 {
+		u("SystemParametersInfoW", 0x30, 0, uintptr(unsafe.Pointer(&m.Work)), 0)
+	}
+	return m.Work
+}
+func move(hwnd uintptr, x, y, w, h int32) {
+	u("SetWindowPos", hwnd, 0, uintptr(x), uintptr(y), uintptr(w), uintptr(h), 0x14)
+}
+func redrawn(hwnd uintptr) {
+	if hwnd != 0 {
+		u("InvalidateRect", hwnd, 0, 0)
+	}
+}
+func repaint() {
+	redrawn(launch)
+	if dashboardOpen {
+		redrawn(dashboard)
+	}
+	if hoverOpen {
+		redrawn(preview)
+	}
+}
+func hideHover() {
+	if hoverOpen {
+		hoverOpen = false
+		u("ShowWindow", preview, 0)
+	}
+	u("KillTimer", launch, 2)
+}
+func hideDashboard() {
+	if dashboardOpen {
+		dashboardOpen = false
+		u("KillTimer", launch, 3)
+		u("ShowWindow", dashboard, 0)
+	}
+}
+func anchor(hwnd uintptr, ww, hh int32) {
+	root := bounds(launch)
+	area := workArea(root)
+	x := max(area.L, min(root.R-ww, area.R-ww))
+	y := root.T - hh - 4
+	if y < area.T {
+		y = min(root.B+4, area.B-hh)
+	}
+	move(hwnd, x, max(area.T, y), ww, hh)
+}
+func showDashboard() {
+	hideHover()
+	if dashboardOpen {
+		return
+	}
+	anchor(dashboard, width, height)
+	dashboardOpen = true
+	u("ShowWindow", dashboard, 5)
+	u("SetForegroundWindow", dashboard)
+	redrawn(dashboard)
+	// Also catch clicks in non-activating windows while the dashboard is open.
+	u("SetTimer", launch, 3, 25, 0)
+}
+func showHover() {
+	if hoverOpen || dashboardOpen || pressed {
+		return
+	}
+	anchor(preview, hoverWidth, hoverHeight)
+	hoverOpen = true
+	u("ShowWindow", preview, 4)
+	redrawn(preview)
+	u("SetTimer", launch, 2, 90, 0)
+}
+func placeButton() {
+	area := workArea(rect{})
+	x, y := area.R-iconSize-16, area.B-iconSize-16
+	if b, e := os.ReadFile(positionFile); e == nil {
+		parts := strings.Fields(string(b))
+		if len(parts) == 2 {
+			a, ea := strconv.ParseInt(parts[0], 10, 32)
+			b, eb := strconv.ParseInt(parts[1], 10, 32)
+			if ea == nil && eb == nil {
+				r := rect{int32(a), int32(b), int32(a) + iconSize, int32(b) + iconSize}
+				screen := workArea(r)
+				x = max(screen.L, min(r.L, screen.R-iconSize))
+				y = max(screen.T, min(r.T, screen.B-iconSize))
+			}
+		}
+	}
+	move(launch, x, y, iconSize, iconSize)
+}
+
+var shapedBadge bool
+var shapedOnce bool
+
+func syncLauncherShape() {
+	if launch == 0 {
+		return
+	}
+	want := alertPeriod != ""
+	if shapedOnce && want == shapedBadge {
+		return
+	}
+	r := g("CreateEllipticRgn", 4, 4, iconSize-4, iconSize-4)
+	if r == 0 {
+		return
+	}
+	if want {
+		bcx, bcy := badgeCenter()
+		br := badgeRadius() + 1
+		b := g("CreateEllipticRgn", uintptr(int32(bcx-br)), uintptr(int32(bcy-br)), uintptr(int32(bcx+br)), uintptr(int32(bcy+br)))
+		if b != 0 {
+			g("CombineRgn", r, r, b, 2)
+			g("DeleteObject", b)
+		}
+	}
+	if u("SetWindowRgn", launch, r, 1) == 0 {
+		g("DeleteObject", r)
+		return
+	}
+	shapedBadge = want
+	shapedOnce = true
+}
+
+var lastDeepSeekAlert int64
+
+func updateDeepSeek(now time.Time) {
+	current, upcoming, next := deep(now)
+	nextDeepSwitch = next
+	period = current
+	remainingPeriod = deepCountdown(now, next)
+	alertPeriod = ""
+	if !deepWarning(now, next) {
+		syncLauncherShape()
+		return
+	}
+	alertPeriod = upcoming
+	stamp := next.Unix()
+	path := filepath.Join(filepath.Dir(positionFile), "deepseek-alert.txt")
+	if lastDeepSeekAlert == 0 {
+		if b, err := os.ReadFile(path); err == nil {
+			lastDeepSeekAlert, _ = strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+		}
+	}
+	if stamp == lastDeepSeekAlert {
+		syncLauncherShape()
+		return
+	}
+	lastDeepSeekAlert = stamp
+	if os.MkdirAll(filepath.Dir(path), 0700) == nil {
+		_ = os.WriteFile(path, []byte(strconv.FormatInt(stamp, 10)), 0600)
+	}
+	u("MessageBeep", 0x40)
+	syncLauncherShape()
+}
+
+func lowMemory() bool {
+	m := memoryStatus{Size: uint32(unsafe.Sizeof(memoryStatus{}))}
+	return k("GlobalMemoryStatusEx", uintptr(unsafe.Pointer(&m))) != 0 && m.AvailableCommit < 128<<20
+}
+func startRefresh() {
+	if refreshing {
+		return
+	}
+	nextRefresh = time.Now().Add(time.Minute)
+	if lowMemory() {
+		status = "Waiting for memory"
+		repaint()
+		return
+	}
+	refreshing = true
+	status = "Refreshing…"
+	repaint()
+	hwnd := launch
+	go func() {
+		out := refreshResult{Data: quotas{}}
+		for i, get := range []func() (quotas, error){codex, openCode, antigravity} {
+			if q, e := get(); e == nil {
+				out.Success[i] = true
+				for key, val := range q {
+					out.Data[key] = val
+				}
+			}
+		}
+		inbox <- out
+		// A private proc avoids touching the UI thread's proc cache.
+		user.NewProc("PostMessageW").Call(hwnd, doneMessage, 0, 0)
+	}()
+}
+func finishRefresh() {
+	result := <-inbox
+	refreshing = false
+	lastChecked = time.Now()
+	nextRefresh = lastChecked.Add(time.Minute)
+	for i, prefix := range []string{"Codex/", "OpenCode Go/", "Antigravity/"} {
+		if result.Success[i] {
+			for key := range data {
+				if strings.HasPrefix(key, prefix) {
+					delete(data, key)
+				}
+			}
+		}
+	}
+	rememberPacePlans(result.Data, lastChecked)
+	for key, val := range result.Data {
+		data[key] = val
+	}
+	if result.Success == [3]bool{true, true, true} {
+		status = "Checked " + lastChecked.Format("15:04")
+	} else {
+		status = "Some usage may be stale"
+	}
+	repaint()
+}
+func contextMenu() {
+	hideHover()
+	menu := u("CreatePopupMenu")
+	defer u("DestroyMenu", menu)
+	u("AppendMenuW", menu, 0, 1, uintptr(unsafe.Pointer(wide("Open usage"))))
+	u("AppendMenuW", menu, 0, 2, uintptr(unsafe.Pointer(wide("Refresh"))))
+	theme := u("CreatePopupMenu")
+	if theme != 0 {
+		for i, item := range []struct {
+			Name string
+			Mode themeMode
+		}{
+			{"Light", themeLight}, {"Dark", themeDark}, {"Follow Windows", themeWindows},
+		} {
+			var flags uintptr
+			if themeChoice == item.Mode {
+				flags = 0x8
+			}
+			u("AppendMenuW", theme, flags, uintptr(10+i), uintptr(unsafe.Pointer(wide(item.Name))))
+		}
+		u("AppendMenuW", menu, 0x10, theme, uintptr(unsafe.Pointer(wide("Theme"))))
+	}
+	u("AppendMenuW", menu, 0, 3, uintptr(unsafe.Pointer(wide("Reset button position"))))
+	u("AppendMenuW", menu, 0, 4, uintptr(unsafe.Pointer(wide("Exit"))))
+	p := cursor()
+	u("SetForegroundWindow", launch)
+	command := u("TrackPopupMenu", menu, 0x102, uintptr(p.X), uintptr(p.Y), 0, launch, 0)
+	switch command {
+	case 1:
+		showDashboard()
+	case 2:
+		startRefresh()
+	case 3:
+		_ = os.Remove(positionFile)
+		placeButton()
+	case 4:
+		u("DestroyWindow", launch)
+	case 10:
+		setTheme(themeLight)
+	case 11:
+		setTheme(themeDark)
+	case 12:
+		setTheme(themeWindows)
+	}
+}
+func inRect(x, y int32, r rect) bool { return r.contains(point{x, y}) }
+func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
+	switch id {
+	case 0x14:
+		return 1 // fully buffered WM_ERASEBKGND
+	case 0x21:
+		if hwnd != dashboard {
+			return 3
+		} // MA_NOACTIVATE
+	case 0x0f:
+		paintWindow(hwnd)
+		return 0
+	case 0x84:
+		return 1
+	case 0x07:
+		if hwnd == dashboard {
+			redrawn(hwnd)
+		}
+	case 0x06:
+		if hwnd == dashboard && wparam&0xffff == 0 && !bounds(launch).contains(cursor()) {
+			hideDashboard()
+		}
+	case 0x0100:
+		if hwnd == dashboard {
+			switch wparam {
+			case 0x1b:
+				hideDashboard()
+			case 0x74:
+				startRefresh()
+
+			}
+		}
+	case 0x0200:
+		if hwnd == launch {
+			p := cursor()
+			if pressed {
+				dx, dy := p.X-dragOrigin.X, p.Y-dragOrigin.Y
+				if dx >= 4 || dy >= 4 || dx <= -4 || dy <= -4 {
+					dragging = true
+				}
+				if dragging {
+					a := workArea(rect{p.X, p.Y, p.X + 1, p.Y + 1})
+					x := max(a.L, min(buttonOrigin.X+dx, a.R-iconSize))
+					y := max(a.T, min(buttonOrigin.Y+dy, a.B-iconSize))
+					move(launch, x, y, iconSize, iconSize)
+				}
+			} else {
+				showHover()
+			}
+		}
+	case 0x0201:
+		if hwnd == launch {
+			hideHover()
+			pressed = true
+			dragging = false
+			dragOrigin = cursor()
+			r := bounds(launch)
+			buttonOrigin = point{r.L, r.T}
+			u("SetCapture", launch)
+		}
+	case 0x0202:
+		if hwnd == launch && pressed {
+			pressed = false
+			u("ReleaseCapture")
+			if dragging {
+				r := bounds(launch)
+				_ = os.MkdirAll(filepath.Dir(positionFile), 0700)
+				_ = os.WriteFile(positionFile, []byte(fmt.Sprintf("%d %d", r.L, r.T)), 0600)
+			} else if bounds(launch).contains(cursor()) {
+				if dashboardOpen {
+					hideDashboard()
+				} else {
+					showDashboard()
+				}
+			}
+		} else if hwnd == dashboard {
+			x, y := int32(int16(lparam)), int32(int16(lparam>>16))
+			switch {
+
+			case inRect(x, y, rect{width - 143, actionY, width - 70, actionY + 20}):
+				startRefresh()
+			case inRect(x, y, rect{width - 63, actionY, width - 12, actionY + 20}):
+				hideDashboard()
+			}
+		}
+	case 0x0215:
+		if hwnd == launch && pressed {
+			pressed = false
+			dragging = false
+		}
+	case 0x0205:
+		if hwnd == launch {
+			contextMenu()
+		}
+	case 0x0113:
+		if hwnd == launch {
+			switch wparam {
+			case 1:
+				now := time.Now()
+				minute := now.Unix() / 60
+				if minute != lastMinute {
+					lastMinute = minute
+					if themeChoice == themeWindows {
+						updateTheme()
+					}
+					updateDeepSeek(now)
+					repaint()
+				}
+				updatePill(now)
+				if !now.Before(nextRefresh) {
+					startRefresh()
+				}
+			case 2:
+				p := cursor()
+				r := bounds(preview)
+				l := bounds(launch)
+				if !r.contains(p) && !l.contains(p) {
+					// Include only the narrow gap between the two windows,
+					// in the icon's column — not the full preview width.
+					gap := rect{l.L, r.B, l.R, l.T}
+					if r.B > l.T {
+						gap = rect{l.L, l.B, l.R, r.T}
+					}
+					if !gap.contains(p) {
+						hideHover()
+					}
+				}
+			case 4:
+				animatePill(time.Now())
+			case 3:
+				if !dashboardOpen {
+					u("KillTimer", launch, 3)
+				} else if !bounds(dashboard).contains(cursor()) && !bounds(launch).contains(cursor()) {
+					for _, key := range []uintptr{1, 2, 4} {
+						if u("GetAsyncKeyState", key)&0x8000 != 0 {
+							hideDashboard()
+							break
+						}
+					}
+				}
+			}
+		}
+	case 0x0218:
+		if hwnd == launch && (wparam == 7 || wparam == 18) {
+			nextRefresh = time.Now().Add(4 * time.Second)
+		}
+		return 1
+	case 0x001a:
+		if hwnd == launch && themeChoice == themeWindows {
+			updateTheme()
+		}
+	case 0x007e:
+		if hwnd == launch {
+			placeButton()
+			hideDashboard()
+			hideHover()
+		}
+	case refreshMessage:
+		if hwnd == launch {
+			startRefresh()
+		}
+		return 0
+	case doneMessage:
+		if hwnd == launch {
+			finishRefresh()
+		}
+		return 0
+	case 0x10:
+		if hwnd == dashboard {
+			hideDashboard()
+			return 0
+		}
+	case 0x02:
+		if hwnd == launch {
+			u("PostQuitMessage", 0)
+		}
+	}
+	return u("DefWindowProcW", hwnd, uintptr(id), wparam, lparam)
+}
+func run() {
+	runtime.LockOSThread()
+	mutex, _, err := kernel.NewProc("CreateMutexW").Call(0, 0, uintptr(unsafe.Pointer(wide("Local\\CodexUsageTrayGo"))))
+	if mutex == 0 {
+		return
+	}
+	defer k("CloseHandle", mutex)
+	if err == syscall.Errno(183) {
+		for i := 0; i < 15; i++ {
+			if h := u("FindWindowW", uintptr(unsafe.Pointer(wide(launcherClass))), 0); h != 0 {
+				u("PostMessageW", h, refreshMessage, 0, 0)
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		return
+	}
+	positionFile = filepath.Join(os.Getenv("LOCALAPPDATA"), "AI Usage Tray", "position.txt")
+	loadTheme()
+	loadPacePlans()
+	instance := k("GetModuleHandleW", 0)
+	callback := syscall.NewCallback(wnd)
+	for _, name := range []string{launcherClass, dashboardClass, previewClass, pillClass} {
+		c := windowClass{Proc: callback, Instance: instance, Cursor: u("LoadCursorW", 0, 32512), Name: wide(name)}
+		if u("RegisterClassW", uintptr(unsafe.Pointer(&c))) == 0 {
+			return
+		}
+	}
+	makeWindow := func(class, title string, ex uintptr, ww, hh int) uintptr {
+		return u("CreateWindowExW", ex, uintptr(unsafe.Pointer(wide(class))), uintptr(unsafe.Pointer(wide(title))), 0x80000000, 0, 0, uintptr(ww), uintptr(hh), 0, 0, instance, 0)
+	}
+	const floating = 0x08000088
+	launch = makeWindow(launcherClass, "AI Usage Button", floating, iconSize, iconSize)
+	dashboard = makeWindow(dashboardClass, "AI Usage Dashboard", 0x88, width, height)
+	preview = makeWindow(previewClass, "AI Usage Preview", floating, hoverWidth, hoverHeight)
+	pill = makeWindow(pillClass, "DeepSeek Countdown", floating|0x80000|0x20, 187, pillHeight)
+	if launch == 0 || dashboard == 0 || preview == 0 || pill == 0 {
+		return
+	}
+	defer func() {
+		for _, font := range fonts {
+			g("DeleteObject", font)
+		}
+	}()
+	placeButton()
+	updateDeepSeek(time.Now())
+	u("ShowWindow", launch, 4)
+	updatePill(time.Now())
+	nextRefresh = time.Now()
+	u("SetTimer", launch, 1, 1000, 0)
+	var msg message
+	for int32(u("GetMessageW", uintptr(unsafe.Pointer(&msg)), 0, 0, 0)) > 0 {
+		u("TranslateMessage", uintptr(unsafe.Pointer(&msg)))
+		u("DispatchMessageW", uintptr(unsafe.Pointer(&msg)))
+	}
+}
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--check-providers" {
+		k("AttachConsole", 0xffffffff)
+		var lines []string
+		for i, get := range []func() (quotas, error){codex, openCode, antigravity} {
+			q, e := get()
+			line := fmt.Sprintf("%s: %d windows", []string{"Codex", "OpenCode Go", "Antigravity"}[i], len(q))
+			if e != nil {
+				line += " (unavailable)"
+			}
+			lines = append(lines, line)
+		}
+		if len(os.Args) > 2 {
+			_ = os.WriteFile(os.Args[2], []byte(strings.Join(lines, "\n")), 0600)
+		} else {
+			fmt.Println(strings.Join(lines, "\n"))
+		}
+		return
+	}
+	run()
+}
