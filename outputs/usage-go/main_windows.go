@@ -75,11 +75,6 @@ type memoryStatus struct {
 	Size, Load                                                                                                        uint32
 	TotalPhysical, AvailablePhysical, TotalCommit, AvailableCommit, TotalVirtual, AvailableVirtual, AvailableExtended uint64
 }
-type refreshResult struct {
-	Data    quotas
-	Success [3]bool
-}
-
 var (
 	launch, dashboard, preview                  uintptr
 	dashboardOpen, hoverOpen, dragging, pressed bool
@@ -92,18 +87,10 @@ var (
 	status                                      = "Loading usage…"
 	period, remainingPeriod, alertPeriod        string
 	lastMinute                                  int64 = -1
-	fonts                                             = map[string]uintptr{}
-	positionFile                                string
+	fonts                                        = map[string]uintptr{}
 )
 
 const (
-	width = 370
-
-	actionY        = 541
-	height         = actionY + 23
-	iconSize       = 30
-	hoverWidth     = 306
-	hoverHeight    = 356
 	refreshMessage = 0x8001
 	doneMessage    = 0x8002
 	launcherClass  = "CodexUsageTrayGoWindow"
@@ -291,16 +278,7 @@ func startRefresh() {
 	repaint()
 	hwnd := launch
 	go func() {
-		out := refreshResult{Data: quotas{}}
-		for i, get := range []func() (quotas, error){codex, openCode, antigravity} {
-			if q, e := get(); e == nil {
-				out.Success[i] = true
-				for key, val := range q {
-					out.Data[key] = val
-				}
-			}
-		}
-		inbox <- out
+		inbox <- fetchUsage(allProviders)
 		// A private proc avoids touching the UI thread's proc cache.
 		user.NewProc("PostMessageW").Call(hwnd, doneMessage, 0, 0)
 	}()
@@ -310,20 +288,8 @@ func finishRefresh() {
 	refreshing = false
 	lastChecked = time.Now()
 	nextRefresh = lastChecked.Add(time.Minute)
-	for i, prefix := range []string{"Codex/", "OpenCode Go/", "Antigravity/"} {
-		if result.Success[i] {
-			for key := range data {
-				if strings.HasPrefix(key, prefix) {
-					delete(data, key)
-				}
-			}
-		}
-	}
-	rememberPacePlans(result.Data, lastChecked)
-	for key, val := range result.Data {
-		data[key] = val
-	}
-	if result.Success == [3]bool{true, true, true} {
+	applyUsage(data, result, lastChecked)
+	if result.Success == [len(providers)]bool{true, true, true} {
 		status = "Checked " + lastChecked.Format("15:04")
 	} else {
 		status = "Some usage may be stale"
@@ -613,20 +579,7 @@ func run() {
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--check-providers" {
 		k("AttachConsole", 0xffffffff)
-		var lines []string
-		for i, get := range []func() (quotas, error){codex, openCode, antigravity} {
-			q, e := get()
-			line := fmt.Sprintf("%s: %d windows", []string{"Codex", "OpenCode Go", "Antigravity"}[i], len(q))
-			if e != nil {
-				line += " (unavailable)"
-			}
-			lines = append(lines, line)
-		}
-		if len(os.Args) > 2 {
-			_ = os.WriteFile(os.Args[2], []byte(strings.Join(lines, "\n")), 0600)
-		} else {
-			fmt.Println(strings.Join(lines, "\n"))
-		}
+		checkProviders()
 		return
 	}
 	run()

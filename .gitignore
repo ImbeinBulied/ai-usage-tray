@@ -8,9 +8,12 @@ work/t3-reference/
 # Built binaries and editor backups (rebuild with work\go\bin\go.exe)
 *.exe
 *.exe~
+/outputs/usage-go/usage-tray
 
 # Editor / OS junk
 .vscode/
 *.tmp
 Thumbs.db
 Desktop.ini
+__pycache__/
+*.pyc

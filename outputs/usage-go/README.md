@@ -1,0 +1,24 @@
+# AI Usage Tray
+
+Build from this directory with Go 1.22 or newer.
+
+## Linux
+
+Use a desktop with a StatusNotifierItem tray and a D-Bus session. KDE Plasma supports this directly. On GNOME, enable an AppIndicator extension if your desktop does not already provide one. The graphical widget uses Python 3 with Tk (the `python3-tkinter` package on Fedora) and an X11 display. KDE Wayland sessions can use XWayland.
+
+```sh
+go build -o usage-tray .
+./usage-tray
+```
+
+Click the floating button for the dashboard, hover over it for the compact preview, or drag it to move it. Click outside the dashboard or press Escape to dismiss it. Press F5 to refresh, or right-click the launcher to open its menu. On Wayland, the floating button uses XWayland for positioning. The system tray menu also provides **Open dashboard** and **Compact preview**, plus textual usage details. In the 10 minutes before a DeepSeek transition, the icon changes color and a floating pill counts down in seconds. The pill briefly confirms the new period after the switch. The menu includes **Refresh usage** and **Quit**. Codex and OpenCode Go refresh every minute on Linux. Antigravity refreshes every five minutes. Manual refresh checks all three immediately.
+
+The tray reads Codex from the signed-in `codex` CLI on `PATH`, OpenCode Go from `OPENCODE_API_KEY`, a private file pointed to by `OPENCODE_GO_KEY_FILE`, or `${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json`. For Antigravity, it runs `agy usage --json` (CLI 1.5.22 or newer) with the most recently updated T3 sign-in under `~/.t3/userdata/providers/antigravity`. Set `ANTIGRAVITY_USAGE_BIN` to use a specific CLI binary. Direct checks run independently of the T3 app. If a direct usage check fails or credentials are unavailable, the tray can read signed-in OpenCode Go and Antigravity quota snapshots from T3’s local cache. It shows when T3 last checked each snapshot. T3 refreshes that snapshot. Run `./usage-tray --check-providers` to see which providers currently return quota data.
+
+## Windows
+
+```powershell
+go build -ldflags="-H windowsgui" -o UsageTray.exe .
+```
+
+The Windows executable uses the floating widget and dashboard.

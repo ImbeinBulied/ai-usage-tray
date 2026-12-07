@@ -1,0 +1,310 @@
+package main
+
+import (
+	"fmt"
+	"math"
+	"strings"
+	"time"
+)
+
+type color uintptr
+
+func rgb(r, g, b uint32) color { return color(r | g<<8 | b<<16) }
+
+const (
+	width       = 370
+	actionY     = 541
+	height      = actionY + 23
+	iconSize    = 30
+	hoverWidth  = 306
+	hoverHeight = 356
+)
+
+func (d painter) label(s string, x, y, ww, hh, size, weight int, c color, align uintptr) {
+	d.text(s, x, y, ww, hh, size, weight, "Segoe UI Variable Text", c, align)
+}
+func (d painter) line(x, y, ww, hh int, c color) { d.fill(x, y, ww, hh, c) }
+func (d painter) meter(q quota, ok bool, x, y, ww, hh int, c, bg, mark color, now time.Time) {
+	d.fill(x, y, ww, hh, bg)
+	if !ok {
+		return
+	}
+	d.fill(x, y, int(math.Round(float64(ww)*limit(q.Left)/100)), hh, c)
+	if budget, yes := q.allowance(now); yes {
+		at := x + int(math.Round(float64(ww-1)*budget.afterToday/100))
+		d.fill(at-1, y-2, 4, hh+4, bg)
+		d.fill(at, y-2, 2, hh+4, mark)
+	}
+}
+func (d painter) button(name string, x, y, ww, hh int, primary bool) {
+	bg, fg := paper, ink
+	if primary {
+		bg, fg = ink, paper
+	}
+	d.fill(x, y, ww, hh, rule)
+	d.fill(x+1, y+1, ww-2, hh-2, bg)
+	d.label(name, x+4, y, ww-8, hh, 11, 600, fg, 1)
+}
+func percent(q quota, ok bool) string {
+	if !ok {
+		return "—"
+	}
+	return fmt.Sprintf("%.0f%%", q.Left)
+}
+func statusDeep() string {
+	if alertPeriod != "" {
+		return "DeepSeek " + strings.ToLower(alertPeriod) + " in " + remainingPeriod
+	}
+	if remainingPeriod != "" {
+		return "DeepSeek " + strings.ToLower(period) + " · " + remainingPeriod
+	}
+	return "DeepSeek " + strings.ToLower(period)
+}
+
+func deepSeekInk() color {
+	kind := period
+	if alertPeriod != "" {
+		kind = alertPeriod
+	}
+	if darkTheme {
+		switch kind {
+		case "Peak":
+			return rgb(243, 121, 121)
+		case "Off-peak":
+			return muted
+		}
+	}
+	switch kind {
+	case "Peak":
+		return rgb(160, 39, 45)
+	case "Off-peak":
+		return muted
+	default:
+		return muted
+	}
+}
+
+type column struct {
+	Name, Period, Key string
+}
+
+var columns = []column{
+	{"Codex", "Weekly", "Codex/Weekly"},
+	{"OpenCode Go", "Monthly", "OpenCode Go/Monthly"},
+	{"Gemini", "Weekly", "Antigravity/Gemini/Weekly"},
+}
+
+type quotaGroup struct {
+	Name, Prefix string
+	Periods      []string
+}
+
+var otherGroups = []quotaGroup{
+	{"Codex", "Codex/", []string{"5h"}},
+	{"OpenCode Go", "OpenCode Go/", []string{"5h", "Weekly"}},
+	{"Antigravity", "Antigravity/", []string{"Gemini/5h", "Claude & GPT/5h", "Claude & GPT/Weekly"}},
+}
+var hoverGroups = []quotaGroup{
+	{"Codex", "Codex/", []string{"5h", "Weekly"}},
+	{"OpenCode Go", "OpenCode Go/", []string{"5h", "Weekly", "Monthly"}},
+	{"Antigravity Gemini", "Antigravity/Gemini/", []string{"5h", "Weekly"}},
+}
+
+func activeFocus(k string) bool {
+	for _, c := range columns {
+		if c.Key == k {
+			return true
+		}
+	}
+	return false
+}
+
+// Pace verdict colors, uniform across providers:
+// blue = on pace, green = under pace (banking quota), red = over pace.
+func pacePresentation(left float64, budget dailyAllowance) (string, color) {
+	carryover, excess := budget.variance(left)
+	switch {
+	case excess > 1e-9:
+		if excess < 0.1 {
+			return "<0.1% over pace", over
+		}
+		return fmt.Sprintf("%.1f%% over pace", excess), over
+	case carryover > 1e-9:
+		if carryover < 0.1 {
+			return "<0.1% under pace", under
+		}
+		return fmt.Sprintf("%.1f%% under pace", carryover), under
+	default:
+		return "On pace", onPaceColor()
+	}
+}
+
+func t3SnapshotLabel() string {
+	var oldest time.Time
+	for _, q := range data {
+		if !q.CheckedAt.IsZero() && (oldest.IsZero() || q.CheckedAt.Before(oldest)) {
+			oldest = q.CheckedAt
+		}
+	}
+	if oldest.IsZero() {
+		return ""
+	}
+	return "T3 as of " + oldest.Local().Format("Jan 2 15:04")
+}
+
+func paintDashboard(d painter, now time.Time, drawButtons bool) {
+	d.fill(0, 0, width, height, rule)
+	d.fill(1, 1, width-2, height-2, paper)
+	d.text("Usage limits", 13, 9, 135, 25, 20, 700, "Cambria", ink, 0)
+
+	d.label(statusDeep(), 152, 10, width-165, 24, 11, 600, deepSeekInk(), 2)
+	d.line(13, 39, width-26, 2, ink)
+	for i, c := range columns {
+		x := 14 + (width-25)/3*i
+		if i > 0 {
+			d.line(x-6, 48, 1, 166, rule)
+		}
+		d.label(c.Name, x, 48, 105, 17, 13, 700, muted, 0)
+		d.label(c.Period, x, 65, 105, 15, 11, 400, muted, 0)
+		q, ok := data[c.Key]
+		paceText := ""
+		pc := ink
+		if budget, yes := q.allowance(now); yes {
+			paceText, pc = pacePresentation(q.Left, budget)
+			leftLabel := "left today"
+			if !q.CheckedAt.IsZero() {
+				leftLabel = "at check"
+			}
+			d.label(leftLabel, x+58, 153, 47, 19, 10, 400, muted, 0)
+			d.label(fmt.Sprintf("%.1f%%", max(0, q.Left-budget.afterToday)), x, 150, 58, 22, 18, 700, ink, 0)
+			d.label(fmt.Sprintf("Daily %.1f%%", budget.perDay), x, 200, 105, 15, 10, 400, muted, 0)
+		}
+		number := "—"
+		if ok {
+			number = fmt.Sprintf("%.0f", q.Left)
+		}
+		d.text(number, x, 80, 79, 42, 30, 400, "Cambria", pc, 0)
+		if ok {
+			d.percentSign(number, x, 80, pc)
+		}
+		d.meter(q, ok, x, 123, 107, 10, pc, track, ink, now)
+		d.label(paceText, x, 135, 105, 16, 12, 650, pc, 0)
+		if !q.Reset.IsZero() {
+			r := q.Reset.Local()
+			d.label("Resets "+r.Format("Jan 2"), x, 171, 105, 14, 10, 400, muted, 0)
+			d.label(r.Format("3:04 PM"), x, 185, 105, 14, 11, 500, muted, 0)
+		}
+	}
+	d.line(13, 222, width-26, 1, rule)
+	paintOthers(d, now)
+	d.line(13, actionY-7, width-26, 2, ink)
+	snapshot := t3SnapshotLabel()
+	switch {
+	case snapshot == "" || refreshing:
+		d.label(status, 14, actionY-1, 185, 21, 11, 400, muted, 0)
+	case strings.HasPrefix(status, "Checked "):
+		d.label(snapshot, 14, actionY-1, 185, 21, 11, 400, muted, 0)
+	default:
+		d.label(status, 14, actionY-5, 185, 13, 10, 400, muted, 0)
+		d.label(snapshot, 14, actionY+8, 185, 13, 10, 400, muted, 0)
+	}
+	if !drawButtons {
+		return
+	}
+	refresh := "Refresh"
+	if refreshing {
+		refresh = "Refreshing…"
+	}
+	d.button(refresh, width-143, actionY, 73, 20, true)
+	d.button("Hide", width-63, actionY, 50, 20, false)
+}
+func paintOthers(d painter, now time.Time) {
+	y := 232
+	for i, grp := range otherGroups {
+		if i > 0 {
+			d.line(14, y, width-29, 1, rule)
+			y += 9
+		}
+		d.label(grp.Name, 14, y, 305, 17, 12, 700, muted, 0)
+		y += 19
+		for _, period := range grp.Periods {
+			key := grp.Prefix + period
+			q, ok := data[key]
+			short := strings.HasSuffix(period, "5h")
+			barC := ink
+			if !short {
+				if budget, yes := q.allowance(now); yes {
+					_, barC = pacePresentation(q.Left, budget)
+				}
+			}
+			name := strings.ReplaceAll(period, "/", " · ")
+			barX := 153
+			d.label(name, 14, y, barX-19, 20, 12, 400, ink, 0)
+			barWidth := width - 76 - barX
+			d.meter(q, ok, barX, y+6, barWidth, 8, barC, track, ink, now)
+			d.label(percent(q, ok), width-69, y, 54, 20, 12, 650, ink, 2)
+			sub := y + 19
+			if short {
+				if !q.Reset.IsZero() {
+					d.label("Resets "+q.Reset.Local().Format("3:04 PM"), width-174, sub, 160, 14, 11, 500, muted, 2)
+				}
+				y += 35
+				continue
+			}
+			if ok {
+				if budget, yes := q.allowance(now); yes {
+					text, pc := pacePresentation(q.Left, budget)
+					d.label(text, 14, sub, 150, 14, 11, 700, pc, 0)
+				}
+				if !q.Reset.IsZero() {
+					d.label(q.Reset.Local().Format("Jan 2 3:04 PM"), width-174, sub, 160, 14, 11, 500, muted, 2)
+				}
+			}
+			y += 35
+		}
+	}
+}
+func paintHover(d painter, now time.Time) {
+	d.fill(0, 0, hoverWidth, hoverHeight, rule)
+	d.fill(1, 1, hoverWidth-2, hoverHeight-2, paper)
+	y := 8
+	for i, grp := range hoverGroups {
+		if i > 0 {
+			d.line(12, y, 282, 1, rule)
+			y += 5
+		}
+		d.text(grp.Name, 12, y, 282, 21, 15, 700, "Cambria", ink, 0)
+		y += 23
+		for _, period := range grp.Periods {
+			key := grp.Prefix + period
+			q, ok := data[key]
+			pc, barH := ink, 8
+			if activeFocus(key) {
+				barH = 10
+				if budget, yes := q.allowance(now); yes {
+					_, pc = pacePresentation(q.Left, budget)
+				}
+			}
+			d.label(period, 12, y, 67, 19, 11, 400, ink, 0)
+			value := percent(q, ok)
+			if ok {
+				value += " left"
+			}
+			d.label(value, 80, y, 67, 19, 11, 400, pc, 0)
+			if !q.Reset.IsZero() {
+				d.label("Resets "+q.Reset.Local().Format("Jan 2 3:04 PM"), 150, y, 144, 19, 10, 400, muted, 2)
+			}
+			d.meter(q, ok, 12, y+20, 282, barH, pc, track, ink, now)
+			y += 31
+		}
+		y += 4
+	}
+	d.line(12, 326, 282, 2, ink)
+
+	if snapshot := t3SnapshotLabel(); snapshot != "" {
+		d.label(statusDeep(), 12, 332, 145, 18, 11, 600, deepSeekInk(), 0)
+		d.label(snapshot, 157, 332, 137, 18, 10, 400, muted, 2)
+	} else {
+		d.label(statusDeep(), 12, 332, 282, 18, 11, 600, deepSeekInk(), 0)
+	}
+}

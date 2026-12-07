@@ -12,18 +12,17 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 )
 
 type quota struct {
-	Left   float64
-	Reset  time.Time
-	Length time.Duration
-	Plan   *pacePlan
+	Left      float64
+	Reset     time.Time
+	Length    time.Duration
+	Plan      *pacePlan
+	CheckedAt time.Time
 }
 type quotas map[string]quota
 
@@ -66,21 +65,9 @@ func api(method, address, auth, content, agent string, body io.Reader, out any) 
 	return json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(out)
 }
 func codex() (quotas, error) {
-	path, err := exec.LookPath("codex.exe")
-	if err != nil {
-		// The Windows sign-in environment may not have the CLI directory on PATH yet.
-		installed := filepath.Join(os.Getenv("LOCALAPPDATA"), "Programs", "OpenAI", "Codex", "bin", "codex.exe")
-		if info, statErr := os.Stat(installed); statErr == nil && !info.IsDir() {
-			path, err = installed, nil
-		}
-	}
-	if err != nil {
-		return nil, err
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "app-server")
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	cmd := codexCommand(ctx)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -144,14 +131,28 @@ func codex() (quotas, error) {
 	return nil, errors.New("Codex limits unavailable")
 }
 func openCode() (quotas, error) {
-	key := os.Getenv("OPENCODE_API_KEY")
-	if key == "" {
-		var auth map[string]struct{ Key string }
-		_ = readJSON(filepath.Join(os.Getenv("USERPROFILE"), ".local", "share", "opencode", "auth.json"), &auth)
-		key = auth["opencode-go"].Key
+	result, err := openCodeLive()
+	return t3Fallback(result, err, openCodeT3Cache)
+}
+
+func openCodeLive() (quotas, error) {
+	key := strings.TrimSpace(os.Getenv("OPENCODE_API_KEY"))
+	if path := os.Getenv("OPENCODE_GO_KEY_FILE"); key == "" && path != "" {
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return nil, errors.New("OpenCode Go key file unavailable")
+		}
+		key = strings.TrimSpace(string(content))
 	}
 	if key == "" {
-		return nil, errors.New("OpenCode Go key unavailable")
+		var auth map[string]struct{ Key string }
+		if dataHome := openCodeDataHome(); dataHome != "" {
+			_ = readJSON(filepath.Join(dataHome, "opencode", "auth.json"), &auth)
+			key = auth["opencode-go"].Key
+		}
+	}
+	if key == "" {
+		return nil, errors.New("OpenCode Go sign-in unavailable")
 	}
 	var raw struct {
 		Usage map[string]struct {
@@ -168,47 +169,62 @@ func openCode() (quotas, error) {
 			continue
 		}
 		reset, _ := time.Parse(time.RFC3339, w.ResetsAt)
-		var duration time.Duration
-		var period string
-		switch k {
-		case "rolling":
-			period = "5h"
-			duration = 5 * time.Hour
-		case "weekly":
-			period = "Weekly"
-			duration = week
-		case "monthly":
-			period = "Monthly"
-			if !reset.IsZero() {
-				r := reset.UTC()
-				first := time.Date(r.Year(), r.Month(), 1, r.Hour(), r.Minute(), r.Second(), r.Nanosecond(), r.Location()).AddDate(0, -1, 0)
-				day := min(r.Day(), time.Date(first.Year(), first.Month()+1, 0, 0, 0, 0, 0, first.Location()).Day())
-				duration = r.Sub(first.AddDate(0, 0, day-1))
-			}
-		default:
-			continue
+		if key, duration := openCodeWindow(k, reset); key != "" {
+			result[key] = quota{Left: limit(100 - *w.Percent), Reset: reset, Length: duration}
 		}
-		result["OpenCode Go/"+period] = quota{Left: limit(100 - *w.Percent), Reset: reset, Length: duration}
 	}
 	if len(result) == 0 {
 		return nil, errors.New("OpenCode Go limits unavailable")
 	}
 	return result, nil
 }
-func antigravity() (quotas, error) {
-	files, _ := filepath.Glob(filepath.Join(os.Getenv("USERPROFILE"), ".t3", "userdata", "providers", "antigravity", "*", "antigravity-acp", "acp_token.json"))
-	var latest string
-	var modified time.Time
-	for _, f := range files {
-		if info, e := os.Stat(f); e == nil && info.ModTime().After(modified) {
-			latest, modified = f, info.ModTime()
+func openCodeWindow(kind string, reset time.Time) (string, time.Duration) {
+	switch kind {
+	case "rolling":
+		return "OpenCode Go/5h", 5 * time.Hour
+	case "weekly":
+		return "OpenCode Go/Weekly", week
+	case "monthly":
+		if reset.IsZero() {
+			return "OpenCode Go/Monthly", 0
 		}
+		r := reset.UTC()
+		first := time.Date(r.Year(), r.Month(), 1, r.Hour(), r.Minute(), r.Second(), r.Nanosecond(), r.Location()).AddDate(0, -1, 0)
+		day := min(r.Day(), time.Date(first.Year(), first.Month()+1, 0, 0, 0, 0, 0, first.Location()).Day())
+		return "OpenCode Go/Monthly", r.Sub(first.AddDate(0, 0, day-1))
+	default:
+		return "", 0
 	}
-	if latest == "" {
+}
+
+func antigravity() (quotas, error) {
+	result, err := antigravityLive()
+	return t3Fallback(result, err, antigravityT3Cache)
+}
+
+func antigravityLive() (quotas, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	root := filepath.Join(home, ".t3", "userdata", "providers", "antigravity")
+	var cliErr error
+	if path := latestAntigravityToken(root, "antigravity-oauth-token"); path != "" {
+		q, err := antigravityCLI(path)
+		if err == nil {
+			return q, nil
+		}
+		cliErr = err
+	}
+	legacy := latestAntigravityToken(root, "acp_token.json")
+	if legacy == "" {
+		if cliErr != nil {
+			return nil, cliErr
+		}
 		return nil, errors.New("Antigravity sign-in unavailable")
 	}
 	var rawAuth map[string]json.RawMessage
-	if err := readJSON(latest, &rawAuth); err != nil {
+	if err := readJSON(legacy, &rawAuth); err != nil {
 		return nil, err
 	}
 	auth := make(map[string]string)
@@ -260,36 +276,8 @@ func antigravity() (quotas, error) {
 				if b.Disabled || b.RemainingFraction == nil || b.BucketID == "" {
 					continue
 				}
-				name := g.DisplayName
-				switch {
-				case strings.HasPrefix(b.BucketID, "gemini-argon-"):
-					name = "Gemini Argon"
-				case strings.HasPrefix(b.BucketID, "gemini-"):
-					name = "Gemini"
-				case strings.HasPrefix(b.BucketID, "3p-"):
-					name = "Claude & GPT"
-				case name == "":
-					name = b.BucketID
-				}
-				period := b.DisplayName
-				if period == "" {
-					period = "Quota"
-				}
-				var length time.Duration
-				switch b.Window {
-				case "weekly":
-					period = "Weekly"
-					length = week
-				case "5h":
-					period = "5h"
-					length = 5 * time.Hour
-				}
-				reset, _ := time.Parse(time.RFC3339, b.ResetTime)
-				q := quota{Left: limit(100 * *b.RemainingFraction), Reset: reset, Length: length}
-				key := "Antigravity/" + name + "/" + period
-				if prev, ok := result[key]; !ok || q.Left < prev.Left || (q.Left == prev.Left && q.Reset.Before(prev.Reset)) {
-					result[key] = q
-				}
+				addAntigravityQuota(result, b.BucketID, g.DisplayName, b.DisplayName,
+					b.Window, b.ResetTime, *b.RemainingFraction)
 			}
 		}
 	}

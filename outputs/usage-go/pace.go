@@ -68,6 +68,14 @@ func (q quota) planAt(previous pacePlan, now time.Time) (pacePlan, bool) {
 }
 
 func (q quota) allowance(now time.Time) (dailyAllowance, bool) {
+	if !q.CheckedAt.IsZero() {
+		// A cached percentage must never be compared with a plan based on
+		// a newer reading, even if both belong to the same quota window.
+		if !q.Reset.After(now) || (q.Plan != nil && q.Plan.LastSeen.After(q.CheckedAt)) {
+			return dailyAllowance{}, false
+		}
+		now = q.CheckedAt
+	}
 	var previous pacePlan
 	if q.Plan != nil {
 		previous = *q.Plan
@@ -99,7 +107,20 @@ func rememberPacePlans(updates quotas, now time.Time) {
 	}
 	changed := false
 	for key, q := range updates {
-		if plan, ok := q.planAt(plans[key], now); ok {
+		sampleTime := now
+		previous := plans[key]
+		if !q.CheckedAt.IsZero() {
+			if !q.Reset.After(now) {
+				continue
+			}
+			if previous.Reset.Equal(q.Reset) && previous.Length == q.Length && previous.LastSeen.After(q.CheckedAt) {
+				q.Plan = &previous
+				updates[key] = q
+				continue
+			}
+			sampleTime = q.CheckedAt
+		}
+		if plan, ok := q.planAt(previous, sampleTime); ok {
 			plans[key] = plan
 			q.Plan = &plan
 			updates[key] = q
