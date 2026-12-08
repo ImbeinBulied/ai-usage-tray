@@ -46,6 +46,7 @@ func main() {
 	}
 	positionFile = filepath.Join(dir, "position.txt")
 	loadPacePlans()
+	loadUsageCache(data, time.Now())
 	systray.SetTitle(trayTitle)
 	systray.Run(runTray, nil)
 }
@@ -182,6 +183,9 @@ func runTray() {
 			widget.update("", now)
 			go func() { results <- fetchUsage(selected) }()
 		}
+		if len(data) > 0 {
+			drawUsage(time.Now())
+		}
 		startRefresh(true)
 
 		for {
@@ -221,8 +225,9 @@ func runTray() {
 				widget.update("", now)
 			case result := <-results:
 				refreshing = false
-				poll = time.After(time.Until(schedule.next()))
 				now := time.Now()
+				schedule.finish(now, checking, result.Success)
+				poll = time.After(max(0, time.Until(schedule.next())))
 				applyUsage(data, result, now)
 				drawUsage(now)
 				refresh.Enable()

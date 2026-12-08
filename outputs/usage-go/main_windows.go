@@ -84,6 +84,7 @@ var (
 	refreshing                                  bool
 	lastChecked                                 time.Time
 	nextRefresh                                 time.Time
+	retryBackoff                                time.Duration
 	status                                      = "Loading usage…"
 	period, remainingPeriod, alertPeriod        string
 	lastMinute                                  int64 = -1
@@ -263,12 +264,19 @@ func lowMemory() bool {
 	m := memoryStatus{Size: uint32(unsafe.Sizeof(memoryStatus{}))}
 	return k("GlobalMemoryStatusEx", uintptr(unsafe.Pointer(&m))) != 0 && m.AvailableCommit < 128<<20
 }
+func nextRetryDelay() time.Duration {
+	if retryBackoff <= 0 {
+		return 5 * time.Second
+	}
+	return min(retryBackoff*2, time.Minute)
+}
 func startRefresh() {
 	if refreshing {
 		return
 	}
 	nextRefresh = time.Now().Add(time.Minute)
 	if lowMemory() {
+		nextRefresh = time.Now().Add(5 * time.Second)
 		status = "Waiting for memory"
 		repaint()
 		return
@@ -287,11 +295,14 @@ func finishRefresh() {
 	result := <-inbox
 	refreshing = false
 	lastChecked = time.Now()
-	nextRefresh = lastChecked.Add(time.Minute)
 	applyUsage(data, result, lastChecked)
 	if result.Success == [len(providers)]bool{true, true, true} {
+		retryBackoff = 0
+		nextRefresh = lastChecked.Add(time.Minute)
 		status = "Checked " + lastChecked.Format("15:04")
 	} else {
+		retryBackoff = nextRetryDelay()
+		nextRefresh = lastChecked.Add(retryBackoff)
 		status = "Some usage may be stale"
 	}
 	repaint()
@@ -485,6 +496,7 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 		}
 	case 0x0218:
 		if hwnd == launch && (wparam == 7 || wparam == 18) {
+			retryBackoff = 0
 			nextRefresh = time.Now().Add(4 * time.Second)
 		}
 		return 1
@@ -540,6 +552,7 @@ func run() {
 	positionFile = filepath.Join(os.Getenv("LOCALAPPDATA"), "AI Usage Tray", "position.txt")
 	loadTheme()
 	loadPacePlans()
+	loadUsageCache(data, time.Now())
 	instance := k("GetModuleHandleW", 0)
 	callback := syscall.NewCallback(wnd)
 	for _, name := range []string{launcherClass, dashboardClass, previewClass, pillClass} {
@@ -568,7 +581,7 @@ func run() {
 	updateDeepSeek(time.Now())
 	u("ShowWindow", launch, 4)
 	updatePill(time.Now())
-	nextRefresh = time.Now()
+	startRefresh()
 	u("SetTimer", launch, 1, 1000, 0)
 	var msg message
 	for int32(u("GetMessageW", uintptr(unsafe.Pointer(&msg)), 0, 0, 0)) > 0 {

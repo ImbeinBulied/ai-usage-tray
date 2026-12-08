@@ -1,9 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -29,23 +32,90 @@ var allProviders = refreshSelection{true, true, true}
 
 func fetchUsage(selected refreshSelection) refreshResult {
 	out := refreshResult{Data: quotas{}}
+	var results [len(providers)]quotas
+	var wg sync.WaitGroup
 	for i, provider := range providers {
 		if !selected[i] {
 			continue
 		}
-		if q, err := provider.fetch(); err == nil {
-			out.Success[i] = true
-			for key, value := range q {
-				out.Data[key] = value
+		wg.Add(1)
+		go func(i int, fetch func() (quotas, error)) {
+			defer wg.Done()
+			if q, err := fetch(); err == nil {
+				results[i] = q
+				out.Success[i] = true
 			}
+		}(i, provider.fetch)
+	}
+	wg.Wait()
+	for i := range providers {
+		if !out.Success[i] {
+			continue
+		}
+		for key, value := range results[i] {
+			out.Data[key] = value
 		}
 	}
 	return out
 }
 
+func usageCacheFile() string {
+	if positionFile == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(positionFile), "usage-cache.json")
+}
+
+func loadUsageCache(target quotas, now time.Time) {
+	path := usageCacheFile()
+	if path == "" {
+		return
+	}
+	var cached quotas
+	if readJSON(path, &cached) != nil {
+		return
+	}
+	for key, q := range cached {
+		if !q.Reset.IsZero() && !q.Reset.After(now) {
+			continue
+		}
+		if plan, ok := plans[key]; ok && plan.Reset.Equal(q.Reset) && plan.Length == q.Length {
+			p := plan
+			q.Plan = &p
+		}
+		target[key] = q
+	}
+}
+
+func saveUsageCache(current quotas) {
+	path := usageCacheFile()
+	if path == "" || len(current) == 0 {
+		return
+	}
+	if os.MkdirAll(filepath.Dir(path), 0700) != nil {
+		return
+	}
+	b, err := json.Marshal(current)
+	if err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "usage-*.tmp")
+	if err != nil {
+		return
+	}
+	defer os.Remove(tmp.Name())
+	_, writeErr := tmp.Write(b)
+	closeErr := tmp.Close()
+	if writeErr == nil && closeErr == nil {
+		_ = os.Rename(tmp.Name(), path)
+	}
+}
+
 func applyUsage(data quotas, result refreshResult, now time.Time) {
+	anySuccess := false
 	for i, provider := range providers {
 		if result.Success[i] {
+			anySuccess = true
 			for key := range data {
 				if strings.HasPrefix(key, provider.name+"/") {
 					delete(data, key)
@@ -57,12 +127,26 @@ func applyUsage(data quotas, result refreshResult, now time.Time) {
 	for key, value := range result.Data {
 		data[key] = value
 	}
+	if anySuccess {
+		saveUsageCache(data)
+	}
 }
 
 func checkProviders() {
+	var results [len(providers)]quotas
+	var errs [len(providers)]error
+	var wg sync.WaitGroup
+	for i, provider := range providers {
+		wg.Add(1)
+		go func(i int, fetch func() (quotas, error)) {
+			defer wg.Done()
+			results[i], errs[i] = fetch()
+		}(i, provider.fetch)
+	}
+	wg.Wait()
 	var lines []string
-	for _, provider := range providers {
-		q, err := provider.fetch()
+	for i, provider := range providers {
+		q, err := results[i], errs[i]
 		line := fmt.Sprintf("%s: %d windows", provider.name, len(q))
 		if err != nil {
 			line += " (unavailable)"
