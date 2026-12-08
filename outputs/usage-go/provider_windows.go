@@ -17,8 +17,12 @@ func codexCommand(ctx context.Context) *exec.Cmd {
 			cmd = exec.CommandContext(ctx, installed, "app-server")
 		}
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	hideCommandWindow(cmd)
 	return cmd
+}
+
+func hideCommandWindow(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 }
 
 func openCodeDataHome() string {

@@ -56,6 +56,7 @@ func antigravityCLI(tokenPath string) (quotas, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "usage", "--json")
+	hideCommandWindow(cmd)
 	cmd.Dir = home
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
@@ -158,4 +159,20 @@ func addAntigravityQuota(out quotas, id, group, label, window, resetTime string,
 	if previous, ok := out[key]; !ok || q.Left < previous.Left || (q.Left == previous.Left && q.Reset.Before(previous.Reset)) {
 		out[key] = q
 	}
+}
+
+// The daily host serves the live windows (its weekly reset matches T3 Code
+// and the agy CLI); the plain host can lag a full window behind, so its
+// buckets only fill gaps the daily host does not report.
+func mergeAntigravityHosts(primary, fallback quotas) quotas {
+	out := make(quotas, len(primary)+len(fallback))
+	for key, value := range primary {
+		out[key] = value
+	}
+	for key, value := range fallback {
+		if _, ok := out[key]; !ok {
+			out[key] = value
+		}
+	}
+	return out
 }

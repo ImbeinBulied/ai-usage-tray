@@ -262,7 +262,9 @@ func antigravityLive() (quotas, error) {
 		Buckets     []bucket
 	}
 	result := quotas{}
-	for _, host := range []string{"daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com"} {
+	primary := quotas{}
+	standby := quotas{}
+	for i, host := range []string{"daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com"} {
 		var response struct {
 			Groups  []group
 			Buckets []bucket
@@ -270,17 +272,22 @@ func antigravityLive() (quotas, error) {
 		if api("POST", "https://"+host+"/v1internal:retrieveUserQuotaSummary", token.AccessToken, "application/json", "antigravity/hub/2.26.0 (aidev_client; os_type=win32; arch=x64; cl=963137146)", bytes.NewReader(payload), &response) != nil {
 			continue
 		}
+		out := primary
+		if i > 0 {
+			out = standby
+		}
 		groups := append(response.Groups, group{Buckets: response.Buckets})
 		for _, g := range groups {
 			for _, b := range g.Buckets {
 				if b.Disabled || b.RemainingFraction == nil || b.BucketID == "" {
 					continue
 				}
-				addAntigravityQuota(result, b.BucketID, g.DisplayName, b.DisplayName,
+				addAntigravityQuota(out, b.BucketID, g.DisplayName, b.DisplayName,
 					b.Window, b.ResetTime, *b.RemainingFraction)
 			}
 		}
 	}
+	result = mergeAntigravityHosts(primary, standby)
 	if len(result) == 0 {
 		return nil, errors.New("Antigravity limits unavailable")
 	}
