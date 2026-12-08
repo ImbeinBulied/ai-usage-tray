@@ -111,20 +111,61 @@ func saveUsageCache(current quotas) {
 	}
 }
 
+func incomingSnapshotTime(updates quotas, prefix string) time.Time {
+	for key, q := range updates {
+		if strings.HasPrefix(key, prefix) && !q.CheckedAt.IsZero() {
+			return q.CheckedAt
+		}
+	}
+	return time.Time{}
+}
+
+func hasFresherData(data quotas, prefix string, snapshotTime, now time.Time) bool {
+	for key, q := range data {
+		if !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		if !q.Reset.IsZero() && !q.Reset.After(now) {
+			continue
+		}
+		if q.CheckedAt.IsZero() {
+			return true
+		}
+		if q.CheckedAt.After(snapshotTime) {
+			return true
+		}
+	}
+	return false
+}
+
 func applyUsage(data quotas, result refreshResult, now time.Time) {
+	filtered := make(quotas, len(result.Data))
+	for key, value := range result.Data {
+		filtered[key] = value
+	}
 	anySuccess := false
 	for i, provider := range providers {
-		if result.Success[i] {
-			anySuccess = true
-			for key := range data {
-				if strings.HasPrefix(key, provider.name+"/") {
-					delete(data, key)
+		if !result.Success[i] {
+			continue
+		}
+		prefix := provider.name + "/"
+		if snapshotTime := incomingSnapshotTime(filtered, prefix); !snapshotTime.IsZero() && hasFresherData(data, prefix, snapshotTime, now) {
+			for key := range filtered {
+				if strings.HasPrefix(key, prefix) {
+					delete(filtered, key)
 				}
+			}
+			continue
+		}
+		anySuccess = true
+		for key := range data {
+			if strings.HasPrefix(key, prefix) {
+				delete(data, key)
 			}
 		}
 	}
-	rememberPacePlans(result.Data, now)
-	for key, value := range result.Data {
+	rememberPacePlans(filtered, now)
+	for key, value := range filtered {
 		data[key] = value
 	}
 	if anySuccess {

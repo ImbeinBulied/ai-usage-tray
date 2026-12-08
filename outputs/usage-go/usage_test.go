@@ -85,3 +85,45 @@ func TestUsageCacheRoundTripFiltersExpiredAndAttachesPlan(t *testing.T) {
 		t.Fatalf("expected zero-reset quota to be loaded, got %+v (ok=%v)", got, ok)
 	}
 }
+
+func TestApplyUsageKeepsNewerLiveDataOverOlderT3Snapshot(t *testing.T) {
+	origPos := positionFile
+	origPlans := plans
+	t.Cleanup(func() {
+		positionFile = origPos
+		plans = origPlans
+	})
+
+	positionFile = filepath.Join(t.TempDir(), "position.txt")
+	plans = map[string]pacePlan{}
+
+	now := time.Date(2026, 12, 8, 21, 25, 0, 0, time.UTC)
+	reset := now.Add(48 * time.Hour)
+	data := quotas{
+		"OpenCode Go/Monthly": {Left: 6, Reset: reset, Length: 30 * allocationDay},
+	}
+
+	// Older T3 snapshot must not overwrite unexpired live data in memory.
+	applyUsage(data, refreshResult{
+		Data: quotas{
+			"OpenCode Go/Monthly": {Left: 7, Reset: reset, Length: 30 * allocationDay, CheckedAt: now.Add(-4 * time.Hour)},
+		},
+		Success: [len(providers)]bool{false, true, false},
+	}, now)
+	if got := data["OpenCode Go/Monthly"]; got.Left != 6 || !got.CheckedAt.IsZero() {
+		t.Fatalf("stale T3 snapshot overwrote live data: %+v", got)
+	}
+
+	// On an empty cache, the T3 snapshot should still be accepted.
+	empty := quotas{}
+	snapTime := now.Add(-4 * time.Hour)
+	applyUsage(empty, refreshResult{
+		Data: quotas{
+			"OpenCode Go/Monthly": {Left: 7, Reset: reset, Length: 30 * allocationDay, CheckedAt: snapTime},
+		},
+		Success: [len(providers)]bool{false, true, false},
+	}, now)
+	if got := empty["OpenCode Go/Monthly"]; got.Left != 7 || !got.CheckedAt.Equal(snapTime) {
+		t.Fatalf("expected T3 snapshot on empty state, got %+v", got)
+	}
+}
