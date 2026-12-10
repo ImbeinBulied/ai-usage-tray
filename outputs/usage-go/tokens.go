@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bufio"
+	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -70,25 +73,168 @@ func tokenUsageCacheFile() string {
 	return filepath.Join(home, ".t3", "userdata", "usage-summary-cache-v1.json")
 }
 
-func loadMonthlyTokens(now time.Time) {
-	path := tokenUsageCacheFile()
-	if path == "" {
-		return
+func codexSessionsDir() string {
+	if codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME")); codexHome != "" {
+		return filepath.Join(codexHome, "sessions")
 	}
-	var cache tokenUsageCache
-	if readJSON(path, &cache) != nil || len(cache.Entries) == 0 {
-		return
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
 	}
-	latest := cache.Entries[0].Summary
-	for _, entry := range cache.Entries[1:] {
-		if entry.Summary.ReadAt.After(latest.ReadAt) {
-			latest = entry.Summary
-		}
-	}
-	monthlyTokens = aggregateMonthlyTokens(latest, now)
+	return filepath.Join(home, ".codex", "sessions")
 }
 
-func aggregateMonthlyTokens(summary tokenUsageSummary, now time.Time) monthlyTokenUsage {
+func loadMonthlyTokens(now time.Time) {
+	var latest tokenUsageSummary
+	hasCache := false
+	if path := tokenUsageCacheFile(); path != "" {
+		var cache tokenUsageCache
+		if readJSON(path, &cache) == nil && len(cache.Entries) > 0 {
+			latest = cache.Entries[0].Summary
+			for _, entry := range cache.Entries[1:] {
+				if entry.Summary.ReadAt.After(latest.ReadAt) {
+					latest = entry.Summary
+				}
+			}
+			hasCache = true
+		}
+	}
+	location := now.Location()
+	if latest.TimeZone != "" {
+		if loaded, err := time.LoadLocation(latest.TimeZone); err == nil {
+			location = loaded
+		}
+	}
+	localNow := now.In(location)
+	month := time.Date(localNow.Year(), localNow.Month(), 1, 0, 0, 0, 0, location)
+	extraCodex, scanned := scanCodexSessionTokens(codexSessionsDir(), month, latest.ReadAt)
+	if !hasCache && !scanned {
+		return
+	}
+	if scanned {
+		latest.ReadAt = now
+	}
+	monthlyTokens = aggregateMonthlyTokens(latest, extraCodex, now)
+}
+
+type codexSessionLine struct {
+	Timestamp string          `json:"timestamp"`
+	Type      string          `json:"type"`
+	Payload   json.RawMessage `json:"payload"`
+}
+
+type codexTurnContext struct {
+	Model string `json:"model"`
+}
+
+type codexTokenCountEvent struct {
+	Type string `json:"type"`
+	Info *struct {
+		TotalTokenUsage            *codexTokenUsage `json:"total_token_usage"`
+		LastTokenUsage             *codexTokenUsage `json:"last_token_usage"`
+		LastUsageIncludesReasoning *bool            `json:"last_usage_includes_reasoning"`
+	} `json:"info"`
+}
+
+type codexTokenUsage struct {
+	InputTokens           int64 `json:"input_tokens"`
+	CachedInputTokens     int64 `json:"cached_input_tokens"`
+	CacheWriteInputTokens int64 `json:"cache_write_input_tokens"`
+	OutputTokens          int64 `json:"output_tokens"`
+	ReasoningOutputTokens int64 `json:"reasoning_output_tokens"`
+	TotalTokens           int64 `json:"total_tokens"`
+}
+
+func scanCodexSessionTokens(dir string, month time.Time, after time.Time) (map[string]int64, bool) {
+	if dir == "" {
+		return nil, false
+	}
+	monthDir := filepath.Join(dir, month.Format("2006"), month.Format("01"))
+	if _, err := os.Stat(monthDir); err != nil {
+		return nil, false
+	}
+	monthKey := month.Format("2006-01")
+	totals := map[string]int64{}
+	_ = filepath.WalkDir(monthDir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+			return nil
+		}
+		if !after.IsZero() {
+			info, statErr := entry.Info()
+			if statErr != nil || !info.ModTime().After(after) {
+				return nil
+			}
+		}
+		scanCodexSessionFile(path, monthKey, month.Location(), after, totals)
+		return nil
+	})
+	return totals, true
+}
+
+func scanCodexSessionFile(path, monthKey string, loc *time.Location, after time.Time, totals map[string]int64) {
+	file, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	model := ""
+	var prevTotal *codexTokenUsage
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var record codexSessionLine
+		if json.Unmarshal(line, &record) != nil {
+			continue
+		}
+		switch record.Type {
+		case "turn_context":
+			var ctx codexTurnContext
+			if json.Unmarshal(record.Payload, &ctx) == nil && ctx.Model != "" {
+				model = ctx.Model
+			}
+		case "event_msg":
+			var event codexTokenCountEvent
+			if json.Unmarshal(record.Payload, &event) != nil || event.Type != "token_count" || event.Info == nil {
+				continue
+			}
+			if event.Info.TotalTokenUsage != nil {
+				if prevTotal != nil && *prevTotal == *event.Info.TotalTokenUsage {
+					continue
+				}
+				copied := *event.Info.TotalTokenUsage
+				prevTotal = &copied
+			}
+			if model == "" || event.Info.LastTokenUsage == nil {
+				continue
+			}
+			ts, err := time.Parse(time.RFC3339Nano, record.Timestamp)
+			if err != nil {
+				continue
+			}
+			if !after.IsZero() && !ts.After(after) {
+				continue
+			}
+			if ts.In(loc).Format("2006-01") != monthKey {
+				continue
+			}
+			lu := event.Info.LastTokenUsage
+			count := lu.InputTokens + lu.OutputTokens
+			if event.Info.LastUsageIncludesReasoning != nil && !*event.Info.LastUsageIncludesReasoning {
+				count += lu.ReasoningOutputTokens
+			}
+			if count > 0 {
+				totals[model] += count
+			}
+		}
+	}
+}
+
+func aggregateMonthlyTokens(summary tokenUsageSummary, extraCodex map[string]int64, now time.Time) monthlyTokenUsage {
 	location := now.Location()
 	if summary.TimeZone != "" {
 		if loaded, err := time.LoadLocation(summary.TimeZone); err == nil {
@@ -107,6 +253,15 @@ func aggregateMonthlyTokens(summary tokenUsageSummary, now time.Time) monthlyTok
 			summaryByProvider[bucket.Provider] = map[string]int64{}
 		}
 		summaryByProvider[bucket.Provider][bucket.Model] += bucket.Totals.total()
+	}
+	for model, tokens := range extraCodex {
+		if model == "" || tokens <= 0 {
+			continue
+		}
+		if summaryByProvider["codex"] == nil {
+			summaryByProvider["codex"] = map[string]int64{}
+		}
+		summaryByProvider["codex"][model] += tokens
 	}
 
 	providers := []tokenProviderUsage{
