@@ -27,3 +27,40 @@ func TestDeepSeekPillTransitions(t *testing.T) {
 		}
 	}
 }
+
+func TestHealthPanelReportsProviderState(t *testing.T) {
+	originalHealth := providerStatus
+	originalView := dashboardHealth
+	t.Cleanup(func() {
+		providerStatus = originalHealth
+		dashboardHealth = originalView
+	})
+
+	now := time.Date(2026, 12, 10, 14, 30, 0, 0, time.UTC)
+	dashboardHealth = true
+	providerStatus[0] = providerHealth{LastAttempt: now, LastSuccess: now, Source: "Live"}
+	providerStatus[1] = providerHealth{LastAttempt: now, LastError: "OpenCode Go limits unavailable", Source: "Cached"}
+	providerStatus[2] = providerHealth{}
+
+	var commands []drawCommand
+	paintDashboard(painter{&commands}, now, false)
+	text := map[string]bool{}
+	for _, command := range commands {
+		if command.Kind == "text" {
+			text[command.Text] = true
+		}
+	}
+	for _, want := range []string{
+		"Provider health",
+		"Codex",
+		"OpenCode Go",
+		"Antigravity",
+		"Live",
+		"Unavailable",
+		"OpenCode Go limits unavailable",
+	} {
+		if !text[want] {
+			t.Errorf("health panel did not render %q", want)
+		}
+	}
+}

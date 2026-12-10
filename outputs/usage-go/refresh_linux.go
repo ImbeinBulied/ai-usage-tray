@@ -53,3 +53,7 @@ func (s refreshSchedule) next() time.Time {
 	}
 	return next
 }
+
+func (s refreshSchedule) nextFor(i int) time.Time {
+	return s.due[i]
+}

@@ -147,6 +147,34 @@ class HoverTest(unittest.TestCase):
             self.pump()
         self.assertFalse(self.tray.full.visible())
 
+    def test_health_button_emits_action_and_tracks_active_view(self):
+        self.tray.motion = 0
+        self.tray.show_full()
+        self.pump()
+        with patch.object(widget, "action") as mock_action:
+            self.tray.full.health.invoke()
+            mock_action.assert_called_once_with("health")
+        self.tray.update_frame({
+            "Full": [],
+            "Compact": [],
+            "Remaining": 50,
+            "Period": "Off-peak",
+            "Warning": "",
+            "Refreshing": False,
+            "HealthView": True,
+        })
+        self.assertEqual(self.tray.full.health.cget("text"), "Usage")
+        self.tray.update_frame({
+            "Full": [],
+            "Compact": [],
+            "Remaining": 50,
+            "Period": "Off-peak",
+            "Warning": "",
+            "Refreshing": False,
+            "HealthView": False,
+        })
+        self.assertEqual(self.tray.full.health.cget("text"), "Health")
+
 
 if __name__ == "__main__":
     unittest.main()

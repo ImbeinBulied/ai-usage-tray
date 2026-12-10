@@ -24,6 +24,7 @@ var providers = [...]struct {
 type refreshResult struct {
 	Data    quotas
 	Success [len(providers)]bool
+	Errors  [len(providers)]string
 }
 
 type refreshSelection [len(providers)]bool
@@ -41,9 +42,12 @@ func fetchUsage(selected refreshSelection) refreshResult {
 		wg.Add(1)
 		go func(i int, fetch func() (quotas, error)) {
 			defer wg.Done()
-			if q, err := fetch(); err == nil {
+			q, err := fetch()
+			if err == nil {
 				results[i] = q
 				out.Success[i] = true
+			} else {
+				out.Errors[i] = err.Error()
 			}
 		}(i, provider.fetch)
 	}

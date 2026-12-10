@@ -22,6 +22,9 @@ peak-period transitions in a floating widget and, on Linux, a system tray.
 - Counts down DeepSeek peak and off-peak transitions for users who rely on
   scheduled pricing or availability.
 - Warns during the final ten minutes before a DeepSeek transition.
+- Sends deduplicated low-quota, over-pace, and provider-failure alerts.
+- Provides a provider health panel with source, timestamps, errors, and retry
+  status.
 - Refreshes providers in parallel and retries failed checks with backoff.
 - Falls back to authenticated T3 quota snapshots for OpenCode Go and
   Antigravity when direct checks are unavailable.
@@ -81,6 +84,9 @@ Click the floating button for the dashboard, hover over it for the compact
 preview, or use the system tray menu. Click outside the dashboard or press
 Escape to dismiss it. Press F5 to refresh.
 
+Open **Provider health** from the dashboard or system tray to inspect each
+provider. Configure alerts under **Alerts** in the system tray menu.
+
 ## Provider setup
 
 ### Codex
@@ -131,6 +137,24 @@ file.
 - Failed checks retry with increasing backoff.
 - Cached readings remain visible while a provider is temporarily unavailable.
 
+## Alerts and provider health
+
+Alerts are enabled by default. Open them from the right-click menu on Windows or
+the system tray menu on Linux.
+
+- Toggle all alerts on or off.
+- Choose a low-quota threshold of 5%, 10%, 20%, or 30% remaining.
+- Enable or disable over-pace warnings.
+- Enable or disable provider connection failure warnings.
+
+Alerts use native desktop notifications. Duplicate alerts are suppressed for the
+same quota reset, the same pace day, or the same provider failure streak. Alert
+preferences and sent-alert state are stored locally.
+
+Select **Health** in the dashboard to inspect all providers. The panel shows
+each provider's latest data source, last attempt, last success, next attempt,
+and most recent error. Selecting **Usage** returns to the quota dashboard.
+
 ## Local data and privacy
 
 Provider credentials remain in the locations created by Codex, OpenCode, and
@@ -144,8 +168,9 @@ recent readings when a provider is unavailable.
 - Linux stores app data under `$XDG_CONFIG_HOME/AI Usage Tray`, which defaults
   to `~/.config/AI Usage Tray`.
 
-The cache files contain quota percentages, reset times, display position, and
-theme preferences. Provider API keys are not copied into these files.
+The cache files contain quota percentages, reset times, display position,
+theme preferences, alert settings, and provider health. Provider API keys are
+not copied into these files.
 
 ## Project layout
 

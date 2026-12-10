@@ -45,6 +45,8 @@ func main() {
 		log.Fatal(err)
 	}
 	positionFile = filepath.Join(dir, "position.txt")
+	loadAlertSettings()
+	loadProviderHealth()
 	loadPacePlans()
 	loadUsageCache(data, time.Now())
 	systray.SetTitle(trayTitle)
@@ -68,13 +70,40 @@ func runTray() {
 	systray.SetIcon(normalIcon)
 	open := systray.AddMenuItem("Open dashboard", "")
 	compact := systray.AddMenuItem("Compact preview", "")
+	health := systray.AddMenuItem("Provider health", "")
 	refresh := systray.AddMenuItem("Refresh usage", "")
+	alerts := systray.AddMenuItem("Alerts", "")
+	alertsEnabled := alerts.AddSubMenuItemCheckbox("Enabled", "", alertConfig.Enabled)
+	lowQuota := alerts.AddSubMenuItem("Low quota threshold", "")
+	lowFive := lowQuota.AddSubMenuItemCheckbox("5% left", "", alertConfig.LowQuotaPercent == 5)
+	lowTen := lowQuota.AddSubMenuItemCheckbox("10% left", "", alertConfig.LowQuotaPercent == 10)
+	lowTwenty := lowQuota.AddSubMenuItemCheckbox("20% left", "", alertConfig.LowQuotaPercent == 20)
+	lowThirty := lowQuota.AddSubMenuItemCheckbox("30% left", "", alertConfig.LowQuotaPercent == 30)
+	paceAlerts := alerts.AddSubMenuItemCheckbox("Over-pace warnings", "", alertConfig.Pace)
+	providerAlertsItem := alerts.AddSubMenuItemCheckbox("Provider failure warnings", "", alertConfig.ProviderErrors)
 	quit := systray.AddMenuItem("Quit", "")
 	systray.AddSeparator()
 	deepSeek := systray.AddMenuItem("DeepSeek", "")
 	deepSeek.Disable()
 	statusItem := systray.AddMenuItem(status, "")
 	statusItem.Disable()
+
+	syncAlertMenu := func() {
+		syncCheck := func(item *systray.MenuItem, checked bool) {
+			if checked {
+				item.Check()
+			} else {
+				item.Uncheck()
+			}
+		}
+		syncCheck(alertsEnabled, alertConfig.Enabled)
+		syncCheck(lowFive, alertConfig.LowQuotaPercent == 5)
+		syncCheck(lowTen, alertConfig.LowQuotaPercent == 10)
+		syncCheck(lowTwenty, alertConfig.LowQuotaPercent == 20)
+		syncCheck(lowThirty, alertConfig.LowQuotaPercent == 30)
+		syncCheck(paceAlerts, alertConfig.Pace)
+		syncCheck(providerAlertsItem, alertConfig.ProviderErrors)
+	}
 
 	widget, err := startDesktopWidget()
 	var widgetActions <-chan string
@@ -83,6 +112,7 @@ func runTray() {
 		log.Printf("desktop widget: %v", err)
 		open.Disable()
 		compact.Disable()
+		health.Disable()
 	} else {
 		widgetActions = widget.actions
 		widgetDone = widget.done
@@ -161,7 +191,7 @@ func runTray() {
 		defer clock.Stop()
 		var poll <-chan time.Time
 		var schedule refreshSchedule
-		var checking, lastSuccess refreshSelection
+		var checking refreshSelection
 		manualPending := false
 		startRefresh := func(manual bool) {
 			if refreshing {
@@ -175,6 +205,7 @@ func runTray() {
 				return
 			}
 			checking = selected
+			markProviderChecks(selected, now)
 			refreshing = true
 			poll = nil
 			refresh.Disable()
@@ -200,15 +231,25 @@ func runTray() {
 				widget.update("full", time.Now())
 			case <-compact.ClickedCh:
 				widget.update("compact", time.Now())
+			case <-health.ClickedCh:
+				dashboardHealth = true
+				widget.update("", time.Now())
 			case <-widgetDone:
 				widget = nil
 				widgetActions, widgetDone = nil, nil
 				open.Disable()
 				compact.Disable()
+				health.Disable()
 			case action := <-widgetActions:
 				switch action {
 				case "refresh":
 					startRefresh(true)
+				case "health":
+					dashboardHealth = !dashboardHealth
+					widget.update("", time.Now())
+				case "show-health":
+					dashboardHealth = true
+					widget.update("", time.Now())
 				case "quit":
 					widget.input.Close()
 					systray.Quit()
@@ -216,6 +257,34 @@ func runTray() {
 				}
 			case <-refresh.ClickedCh:
 				startRefresh(true)
+			case <-alertsEnabled.ClickedCh:
+				alertConfig.Enabled = !alertConfig.Enabled
+				saveAlertSettings()
+				syncAlertMenu()
+			case <-lowFive.ClickedCh:
+				alertConfig.LowQuotaPercent = 5
+				saveAlertSettings()
+				syncAlertMenu()
+			case <-lowTen.ClickedCh:
+				alertConfig.LowQuotaPercent = 10
+				saveAlertSettings()
+				syncAlertMenu()
+			case <-lowTwenty.ClickedCh:
+				alertConfig.LowQuotaPercent = 20
+				saveAlertSettings()
+				syncAlertMenu()
+			case <-lowThirty.ClickedCh:
+				alertConfig.LowQuotaPercent = 30
+				saveAlertSettings()
+				syncAlertMenu()
+			case <-paceAlerts.ClickedCh:
+				alertConfig.Pace = !alertConfig.Pace
+				saveAlertSettings()
+				syncAlertMenu()
+			case <-providerAlertsItem.ClickedCh:
+				alertConfig.ProviderErrors = !alertConfig.ProviderErrors
+				saveAlertSettings()
+				syncAlertMenu()
 			case <-poll:
 				poll = nil
 				startRefresh(false)
@@ -228,24 +297,20 @@ func runTray() {
 				now := time.Now()
 				schedule.finish(now, checking, result.Success)
 				poll = time.After(max(0, time.Until(schedule.next())))
+				recordProviderResult(checking, result, now)
+				var next [len(providers)]time.Time
+				for i := range providers {
+					if checking[i] {
+						next[i] = schedule.nextFor(i)
+					}
+				}
+				setProviderNextAttempt(checking, next)
 				applyUsage(data, result, now)
 				drawUsage(now)
 				refresh.Enable()
-				var unavailable []string
-				for i, provider := range providers {
-					if checking[i] {
-						lastSuccess[i] = result.Success[i]
-					}
-					if !lastSuccess[i] {
-						unavailable = append(unavailable, provider.name)
-					}
-				}
-				if len(unavailable) == 0 {
-					status = "Checked " + now.Format("15:04")
-				} else {
-					status = "Unavailable or stale: " + strings.Join(unavailable, ", ")
-				}
+				status = providerHealthSummary(now)
 				statusItem.SetTitle(status)
+				publishAlerts(evaluateAlerts(result, now))
 				widget.update("", now)
 				if manualPending {
 					manualPending = false

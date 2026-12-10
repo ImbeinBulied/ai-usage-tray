@@ -1,0 +1,94 @@
+package main
+
+import (
+	"testing"
+	"time"
+)
+
+func TestQuotaAlertsHonorThresholdAndDeduplicateByReset(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	reset := now.Add(24 * time.Hour)
+	settings := alertPreferences{Enabled: true, LowQuotaPercent: 20}
+	sent := map[string]time.Time{}
+	current := quotas{
+		"Codex/Weekly": {Left: 19, Reset: reset, Length: week},
+	}
+
+	alerts := quotaAlerts(settings, current, now, sent)
+	if len(alerts) != 1 {
+		t.Fatalf("expected one low quota alert, got %+v", alerts)
+	}
+	if alerts[0].Title != "Codex Weekly" {
+		t.Fatalf("unexpected alert title %q", alerts[0].Title)
+	}
+	if again := quotaAlerts(settings, current, now.Add(time.Minute), sent); len(again) != 0 {
+		t.Fatalf("expected duplicate low quota alert to be suppressed, got %+v", again)
+	}
+
+	current["Codex/Weekly"] = quota{Left: 15, Reset: reset.Add(week), Length: week}
+	if next := quotaAlerts(settings, current, now, sent); len(next) != 1 {
+		t.Fatalf("expected a new alert after reset, got %+v", next)
+	}
+}
+
+func TestQuotaAlertsCanWarnAboutPaceWithoutLowQuota(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	settings := alertPreferences{Enabled: true, LowQuotaPercent: 20, Pace: true}
+	current := quotas{
+		"OpenCode Go/Weekly": {
+			Left:   50,
+			Reset:  now.Add(9 * allocationDay),
+			Length: 14 * allocationDay,
+		},
+	}
+
+	alerts := quotaAlerts(settings, current, now, map[string]time.Time{})
+	if len(alerts) != 1 {
+		t.Fatalf("expected an over-pace alert, got %+v", alerts)
+	}
+}
+
+func TestDisabledAlertsProduceNothing(t *testing.T) {
+	now := time.Now()
+	settings := alertPreferences{Enabled: false, LowQuotaPercent: 30, Pace: true, ProviderErrors: true}
+	current := quotas{"Codex/5h": {Left: 1, Reset: now.Add(time.Hour), Length: 5 * time.Hour}}
+	if got := quotaAlerts(settings, current, now, map[string]time.Time{}); len(got) != 0 {
+		t.Fatalf("expected disabled alerts, got %+v", got)
+	}
+}
+
+func TestProviderAlertsAreDeduplicatedAcrossRetries(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	settings := alertPreferences{Enabled: true, ProviderErrors: true}
+	result := refreshResult{}
+	result.Errors[0] = "Codex limits unavailable"
+	var health [len(providers)]providerHealth
+	health[0].LastSuccess = now.Add(-time.Hour)
+	sent := map[string]time.Time{}
+
+	first := providerAlerts(settings, result, health, now, sent)
+	if len(first) != 1 {
+		t.Fatalf("expected one provider alert, got %+v", first)
+	}
+	if second := providerAlerts(settings, result, health, now.Add(time.Minute), sent); len(second) != 0 {
+		t.Fatalf("expected retry alert to be suppressed, got %+v", second)
+	}
+
+	health[0].LastSuccess = now.Add(time.Minute)
+	if next := providerAlerts(settings, result, health, now.Add(2*time.Minute), sent); len(next) != 1 {
+		t.Fatalf("expected a new alert after a successful recovery, got %+v", next)
+	}
+}
+
+func TestProviderSourceDetectsT3Snapshot(t *testing.T) {
+	checked := time.Date(2026, 12, 10, 11, 55, 0, 0, time.UTC)
+	source := quotas{
+		"OpenCode Go/Monthly": {Left: 40, CheckedAt: checked},
+	}
+	if got := providerSource(source, "OpenCode Go"); got != "T3 snapshot" {
+		t.Fatalf("expected T3 snapshot source, got %q", got)
+	}
+	if got := providerSource(quotas{}, "Codex"); got != "Live" {
+		t.Fatalf("expected live source, got %q", got)
+	}
+}
