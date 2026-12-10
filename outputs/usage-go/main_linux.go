@@ -48,6 +48,7 @@ func main() {
 	loadAlertSettings()
 	loadProviderHealth()
 	loadPacePlans()
+	loadUsageHistory()
 	loadUsageCache(data, time.Now())
 	systray.SetTitle(trayTitle)
 	systray.Run(runTray, nil)
@@ -69,6 +70,7 @@ func runTray() {
 	warningIcon := trayIcon(imagecolor.NRGBA{R: 219, G: 95, B: 21, A: 255})
 	systray.SetIcon(normalIcon)
 	open := systray.AddMenuItem("Open dashboard", "")
+	history := systray.AddMenuItem("Usage history", "")
 	compact := systray.AddMenuItem("Compact preview", "")
 	health := systray.AddMenuItem("Provider health", "")
 	refresh := systray.AddMenuItem("Refresh usage", "")
@@ -111,6 +113,7 @@ func runTray() {
 	if err != nil {
 		log.Printf("desktop widget: %v", err)
 		open.Disable()
+		history.Disable()
 		compact.Disable()
 		health.Disable()
 	} else {
@@ -229,15 +232,21 @@ func runTray() {
 				return
 			case <-open.ClickedCh:
 				widget.update("full", time.Now())
+			case <-history.ClickedCh:
+				dashboardHealth = false
+				dashboardHistory = true
+				widget.update("", time.Now())
 			case <-compact.ClickedCh:
 				widget.update("compact", time.Now())
 			case <-health.ClickedCh:
 				dashboardHealth = true
+				dashboardHistory = false
 				widget.update("", time.Now())
 			case <-widgetDone:
 				widget = nil
 				widgetActions, widgetDone = nil, nil
 				open.Disable()
+				history.Disable()
 				compact.Disable()
 				health.Disable()
 			case action := <-widgetActions:
@@ -246,9 +255,23 @@ func runTray() {
 					startRefresh(true)
 				case "health":
 					dashboardHealth = !dashboardHealth
+					if dashboardHealth {
+						dashboardHistory = false
+					}
 					widget.update("", time.Now())
 				case "show-health":
 					dashboardHealth = true
+					dashboardHistory = false
+					widget.update("", time.Now())
+				case "history":
+					dashboardHistory = !dashboardHistory
+					if dashboardHistory {
+						dashboardHealth = false
+					}
+					widget.update("", time.Now())
+				case "show-history":
+					dashboardHistory = true
+					dashboardHealth = false
 					widget.update("", time.Now())
 				case "quit":
 					widget.input.Close()
@@ -330,6 +353,9 @@ func usageLabel(key string, q quota, now time.Time) string {
 		label += fmt.Sprintf(" · %.1f%%/day", budget.perDay)
 		pace, _ := pacePresentation(q.Left, budget)
 		label += " · " + pace
+	}
+	if forecast, ok := forecastUsage(key, q, now); ok {
+		label += " · " + formatProjection(forecast, q)
 	}
 	if !q.CheckedAt.IsZero() {
 		label += " · T3 as of " + q.CheckedAt.Local().Format("Jan 2 15:04")
