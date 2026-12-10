@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"math"
-	"sort"
 	"strings"
 	"time"
 )
@@ -22,8 +21,8 @@ const (
 )
 
 var (
-	dashboardHealth  bool
-	dashboardHistory bool
+	dashboardHealth bool
+	dashboardTokens bool
 )
 
 func (d painter) label(s string, x, y, ww, hh, size, weight int, c color, align uintptr) {
@@ -163,8 +162,8 @@ func paintDashboard(d painter, now time.Time, drawButtons bool) {
 		paintHealthPanel(d, now, drawButtons)
 		return
 	}
-	if dashboardHistory {
-		paintHistoryPanel(d, now, drawButtons)
+	if dashboardTokens {
+		paintTokensPanel(d, now, drawButtons)
 		return
 	}
 	d.fill(0, 0, width, height, rule)
@@ -192,13 +191,6 @@ func paintDashboard(d painter, now time.Time, drawButtons bool) {
 			d.label(leftLabel, x+58, 153, 47, 19, 10, 400, muted, 0)
 			d.label(fmt.Sprintf("%.1f%%", max(0, q.Left-budget.afterToday)), x, 150, 58, 22, 18, 700, ink, 0)
 			d.label(fmt.Sprintf("Daily %.1f%%", budget.perDay), x, 200, 105, 15, 10, 400, muted, 0)
-		}
-		if forecast, yes := forecastUsage(c.Key, q, now); yes {
-			projectionColor := under
-			if forecast.BeforeReset {
-				projectionColor = over
-			}
-			d.label(compactProjection(forecast, now), x, 209, 105, 11, 9, 650, projectionColor, 0)
 		}
 		number := "—"
 		if ok {
@@ -230,10 +222,10 @@ func paintDashboardFooter(d painter, now time.Time, drawButtons bool) {
 	}
 	switch {
 	case snapshot == "" || refreshing:
-		d.label(summary, 14, actionY-1, 83, 21, 11, 400, muted, 0)
+		d.label(summary, 14, actionY-1, 137, 21, 11, 400, muted, 0)
 	default:
-		d.label(summary, 14, actionY-5, 83, 13, 10, 400, muted, 0)
-		d.label("T3 "+strings.TrimPrefix(snapshot, "T3 as of "), 14, actionY+8, 83, 13, 10, 400, muted, 0)
+		d.label(summary, 14, actionY-5, 137, 13, 10, 400, muted, 0)
+		d.label("T3 "+strings.TrimPrefix(snapshot, "T3 as of "), 14, actionY+8, 137, 13, 10, 400, muted, 0)
 	}
 	paintDashboardButtons(d, drawButtons)
 }
@@ -289,128 +281,100 @@ func paintHealthPanel(d painter, now time.Time, drawButtons bool) {
 	if refreshing {
 		footer = "Checking…"
 	}
-	d.label(footer, 14, actionY-1, 83, 21, 10, 400, muted, 0)
+	d.label(footer, 14, actionY-1, 137, 21, 10, 400, muted, 0)
 	paintDashboardButtons(d, drawButtons)
 }
 
-func paintHistoryPanel(d painter, now time.Time, drawButtons bool) {
+func paintTokensPanel(d painter, now time.Time, drawButtons bool) {
 	d.fill(0, 0, width, height, rule)
 	d.fill(1, 1, width-2, height-2, paper)
-	d.text("Usage history", 13, 9, 200, 25, 20, 700, "Cambria", ink, 0)
-	d.label("Consumption rate and projected depletion", 13, 32, width-26, 15, 10, 400, muted, 0)
+	d.text("Monthly tokens", 13, 9, 200, 25, 20, 700, "Cambria", ink, 0)
+	subtitle := "Token usage by provider and model"
+	if monthlyTokens.Available {
+		subtitle = monthlyTokens.Month.Format("Jan 2006") + " · local T3 usage cache"
+		if !monthlyTokens.ReadAt.IsZero() {
+			subtitle += " · scan " + monthlyTokens.ReadAt.Local().Format("15:04")
+		}
+	}
+	d.label(subtitle, 13, 32, width-26, 15, 10, 400, muted, 0)
 	d.line(13, 50, width-26, 2, ink)
 
-	keys := historyKeys()
-	if len(keys) == 0 {
-		d.label("History starts after the first successful usage check.", 14, 66, width-28, 20, 11, 400, muted, 0)
+	rows := tokenPanelRows()
+	if !monthlyTokens.Available {
+		d.label("No monthly token summary found.", 14, 66, width-28, 20, 11, 650, ink, 0)
+		d.label("Open T3 usage once to build its local token cache.", 14, 88, width-28, 32, 10, 400, muted, 0)
 	} else {
-		compactRows := len(keys) > 9
-		rowHeight := min(54, max(42, (actionY-65)/len(keys)))
+		rowHeight := min(25, max(16, (actionY-65)/max(1, len(rows))))
 		y := 57
-		for i, key := range keys {
-			quota := data[key]
-			forecast, hasForecast := forecastUsage(key, quota, now)
-			nameWidth := 245
-			sparkY, projectionY := y+17, y+31
-			if compactRows {
-				nameWidth = 185
-				sparkY, projectionY = y+13, y+24
-			}
-			d.label(humanQuotaName(key), 14, y, nameWidth, 18, 12, 650, ink, 0)
-			d.label(percent(quota, true), 300, y, 54, 18, 12, 650, ink, 2)
-			paintSparkline(d, usageHistory[key].Samples, 205, sparkY, 149, 9, ink, track, forecast, hasForecast)
-			projection := "Collecting burn data"
-			projectionColor := muted
-			if hasForecast {
-				projection = formatProjection(forecast, quota)
-				projectionColor = under
-				if forecast.BeforeReset {
-					projectionColor = over
+		for i, row := range rows {
+			if row.Header {
+				if i > 0 {
+					d.line(14, y+1, width-29, 1, rule)
 				}
-			} else if len(usageHistory[key].Samples) == 0 {
-				projection = "Waiting for the next successful check"
-			}
-			d.label(projection, 14, projectionY, 340, 15, 10, 500, projectionColor, 0)
-			if i < len(keys)-1 {
-				d.line(14, y+rowHeight-4, width-29, 1, rule)
+				d.label(row.Name, 14, y+4, 260, 16, 11, 700, ink, 0)
+				d.label(compactTokenCount(row.Tokens), 282, y+3, 72, 17, 11, 700, ink, 2)
+			} else {
+				d.label(row.Name, 24, y+3, 258, 16, 10, 400, muted, 0)
+				d.label(compactTokenCount(row.Tokens), 282, y+3, 72, 16, 10, 500, ink, 2)
 			}
 			y += rowHeight
 		}
 	}
 
 	d.line(13, actionY-7, width-26, 2, ink)
-	footer := fmt.Sprintf("%d samples", historySampleCount())
-	d.label(footer, 14, actionY-1, 83, 21, 10, 400, muted, 0)
+	footer := fmt.Sprintf("%d models", tokenModelCount())
+	d.label(footer, 14, actionY-1, 82, 21, 10, 400, muted, 0)
 	paintDashboardButtons(d, drawButtons)
+}
+
+type tokenPanelRow struct {
+	Name   string
+	Tokens int64
+	Header bool
+}
+
+func tokenPanelRows() []tokenPanelRow {
+	rows := make([]tokenPanelRow, 0)
+	for _, provider := range monthlyTokens.Providers {
+		rows = append(rows, tokenPanelRow{
+			Name:   tokenProviderName(provider.Provider),
+			Tokens: provider.Tokens,
+			Header: true,
+		})
+		for _, model := range provider.Models {
+			rows = append(rows, tokenPanelRow{Name: model.Model, Tokens: model.Tokens})
+		}
+	}
+	return rows
+}
+
+func tokenModelCount() int {
+	total := 0
+	for _, provider := range monthlyTokens.Providers {
+		total += len(provider.Models)
+	}
+	return total
 }
 
 func paintDashboardButtons(d painter, drawButtons bool) {
 	if !drawButtons {
 		return
 	}
-	history := "History"
-	if dashboardHistory {
-		history = "Usage"
+	tokens := "Tokens"
+	if dashboardTokens {
+		tokens = "Usage"
 	}
 	health := "Health"
 	if dashboardHealth {
 		health = "Usage"
 	}
-	d.button(history, 100, actionY, 54, 20, false)
+	d.button(tokens, 100, actionY, 54, 20, false)
 	d.button(health, 157, actionY, 64, 20, false)
 	refresh := "Refresh"
 	if refreshing {
 		refresh = "Refreshing…"
 	}
-	d.button(refresh, width-143, actionY, 73, 20, true)
-	d.button("Hide", width-63, actionY, 50, 20, false)
-}
-
-func historyKeys() []string {
-	seen := map[string]bool{}
-	keys := make([]string, 0, len(data))
-	for _, column := range columns {
-		if _, ok := data[column.Key]; ok && !seen[column.Key] {
-			keys = append(keys, column.Key)
-			seen[column.Key] = true
-		}
-	}
-	remaining := make([]string, 0, len(data))
-	for key := range data {
-		if !seen[key] {
-			remaining = append(remaining, key)
-		}
-	}
-	sort.Strings(remaining)
-	return append(keys, remaining...)
-}
-
-func historySampleCount() int {
-	total := 0
-	for _, series := range usageHistory {
-		total += len(series.Samples)
-	}
-	return total
-}
-
-func paintSparkline(d painter, samples []usagePoint, x, y, ww, hh int, fg, bg color, forecast usageForecast, hasForecast bool) {
-	d.fill(x, y, ww, hh, bg)
-	if len(samples) < 2 {
-		return
-	}
-	start := 0
-	if len(samples) > 72 {
-		start = len(samples) - 72
-	}
-	points := samples[start:]
-	if hasForecast && forecast.BeforeReset {
-		fg = over
-	}
-	barWidth := max(1, ww/len(points))
-	for i, point := range points {
-		barHeight := max(1, int(math.Round(float64(hh-2)*limit(point.Left)/100)))
-		d.fill(x+i*ww/len(points), y+hh-1-barHeight, barWidth, barHeight, fg)
-	}
+	d.button(refresh, width-143, actionY, 130, 20, true)
 }
 
 func healthTime(value time.Time) string {

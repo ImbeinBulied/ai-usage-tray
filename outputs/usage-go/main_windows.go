@@ -299,6 +299,7 @@ func finishRefresh() {
 	refreshing = false
 	lastChecked = time.Now()
 	applyUsage(data, result, lastChecked)
+	loadMonthlyTokens(lastChecked)
 	recordProviderResult(allProviders, result, lastChecked)
 	var next [len(providers)]time.Time
 	if result.Success == [len(providers)]bool{true, true, true} {
@@ -321,7 +322,7 @@ func contextMenu() {
 	menu := u("CreatePopupMenu")
 	defer u("DestroyMenu", menu)
 	u("AppendMenuW", menu, 0, 1, uintptr(unsafe.Pointer(wide("Open usage"))))
-	u("AppendMenuW", menu, 0, 6, uintptr(unsafe.Pointer(wide("Usage history"))))
+	u("AppendMenuW", menu, 0, 6, uintptr(unsafe.Pointer(wide("Monthly tokens"))))
 	u("AppendMenuW", menu, 0, 5, uintptr(unsafe.Pointer(wide("Provider health"))))
 	u("AppendMenuW", menu, 0, 2, uintptr(unsafe.Pointer(wide("Refresh"))))
 	checkFlag := func(checked bool) uintptr {
@@ -370,17 +371,17 @@ func contextMenu() {
 	switch command {
 	case 1:
 		dashboardHealth = false
-		dashboardHistory = false
+		dashboardTokens = false
 		showDashboard()
 	case 2:
 		startRefresh()
 	case 5:
 		dashboardHealth = true
-		dashboardHistory = false
+		dashboardTokens = false
 		showDashboard()
 		repaint()
 	case 6:
-		dashboardHistory = true
+		dashboardTokens = true
 		dashboardHealth = false
 		showDashboard()
 		repaint()
@@ -489,21 +490,19 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 			switch {
 
 			case inRect(x, y, rect{100, actionY, 154, actionY + 20}):
-				dashboardHistory = !dashboardHistory
-				if dashboardHistory {
+				dashboardTokens = !dashboardTokens
+				if dashboardTokens {
 					dashboardHealth = false
 				}
 				redrawn(dashboard)
 			case inRect(x, y, rect{157, actionY, 221, actionY + 20}):
 				dashboardHealth = !dashboardHealth
 				if dashboardHealth {
-					dashboardHistory = false
+					dashboardTokens = false
 				}
 				redrawn(dashboard)
-			case inRect(x, y, rect{width - 143, actionY, width - 70, actionY + 20}):
+			case inRect(x, y, rect{width - 143, actionY, width - 13, actionY + 20}):
 				startRefresh()
-			case inRect(x, y, rect{width - 63, actionY, width - 12, actionY + 20}):
-				hideDashboard()
 			}
 		}
 	case 0x0215:
@@ -625,7 +624,7 @@ func run() {
 	loadAlertSettings()
 	loadProviderHealth()
 	loadPacePlans()
-	loadUsageHistory()
+	loadMonthlyTokens(time.Now())
 	loadUsageCache(data, time.Now())
 	instance := k("GetModuleHandleW", 0)
 	callback := syscall.NewCallback(wnd)

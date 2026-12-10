@@ -25,8 +25,8 @@ peak-period transitions in a floating widget and, on Linux, a system tray.
 - Sends deduplicated low-quota, over-pace, and provider-failure alerts.
 - Provides a provider health panel with source, timestamps, errors, and retry
   status.
-- Tracks recent quota history and projects when each quota is likely to run
-  out.
+- Shows current-month token totals by provider and model from T3's local usage
+  history.
 - Refreshes providers in parallel and retries failed checks with backoff.
 - Falls back to authenticated T3 quota snapshots for OpenCode Go and
   Antigravity when direct checks are unavailable.
@@ -86,8 +86,8 @@ Click the floating button for the dashboard, hover over it for the compact
 preview, or use the system tray menu. Click outside the dashboard or press
 Escape to dismiss it. Press F5 to refresh.
 
-Open **Usage history** or **Provider health** from the dashboard or system tray.
-Configure alerts under **Alerts** in the system tray menu.
+Open **Monthly tokens** or **Provider health** from the dashboard or system
+tray. Configure alerts under **Alerts** in the system tray menu.
 
 ## Provider setup
 
@@ -157,21 +157,16 @@ Select **Health** in the dashboard to inspect all providers. The panel shows
 each provider's latest data source, last attempt, last success, next attempt,
 and most recent error. Selecting **Usage** returns to the quota dashboard.
 
-## Usage history and projections
+## Monthly token usage
 
-The app records a bounded local history for every quota as usage changes. It
-samples at five-minute intervals and retains up to fourteen days, with extra
-samples retained when quota consumption changes by at least 1%.
+Select **Tokens** in the dashboard to see the current calendar month's token
+totals for each provider. Each provider section lists its models in descending
+token order.
 
-Select **History** in the dashboard to see a sparkline and burn-rate projection
-for every provider window. Projections use the last six hours of consumption
-within the current quota reset period. The history restarts automatically when
-the provider reports a new reset window.
-
-The projection identifies quotas that are likely to run out before their reset
-time. Quotas with no recent consumption, insufficient samples, or a slower burn
-rate than the remaining reset window are reported accordingly. The same
-projection is included in the Linux tray usage details.
+Token totals come from T3's local `usage-summary-cache-v1.json`, which scans
+Codex, OpenCode, and Antigravity session history. Cached input tokens and
+reasoning tokens are included in the displayed combined total. The page shows
+the cache's last scan time and does not send session contents anywhere.
 
 ## Local data and privacy
 
@@ -187,8 +182,9 @@ recent readings when a provider is unavailable.
   to `~/.config/AI Usage Tray`.
 
 The cache files contain quota percentages, reset times, display position,
-theme preferences, alert settings, provider health, and bounded usage history.
-Provider API keys are not copied into these files.
+theme preferences, alert settings, and provider health. Monthly token totals are
+read from T3's local usage cache. Provider API keys are not copied into the
+app's files.
 
 ## Project layout
 
