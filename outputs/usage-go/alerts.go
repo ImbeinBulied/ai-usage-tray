@@ -171,6 +171,17 @@ func providerAlerts(settings alertPreferences, result refreshResult, health [len
 		if result.Errors[i] == "" {
 			continue
 		}
+		prefix := "provider:" + provider.name + ":"
+		recent := false
+		for key, at := range sent {
+			if strings.HasPrefix(key, prefix) && now.Sub(at) < 15*time.Minute {
+				recent = true
+				break
+			}
+		}
+		if recent {
+			continue
+		}
 		failureKey := fmt.Sprintf("provider:%s:%d", provider.name, health[i].LastSuccess.UnixNano())
 		alert := usageAlert{
 			Key:   failureKey,

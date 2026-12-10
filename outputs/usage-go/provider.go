@@ -164,7 +164,6 @@ func (s *codexSession) readRateLimits(timeout time.Duration) (quotas, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for attempt := 0; attempt < 2; attempt++ {
-		wasWarm := s.cmd != nil
 		if err := s.startLocked(); err != nil {
 			return nil, err
 		}
@@ -172,10 +171,7 @@ func (s *codexSession) readRateLimits(timeout time.Duration) (quotas, error) {
 		reqID := s.nextID
 		if _, err := fmt.Fprintf(s.in, "{\"id\":%d,\"method\":\"account/rateLimits/read\"}\n", reqID); err != nil {
 			s.resetLocked()
-			if wasWarm {
-				continue
-			}
-			return nil, err
+			continue
 		}
 		timer := time.NewTimer(timeout)
 		result, retry, err := s.waitRateLimitsLocked(reqID, timer)
@@ -184,7 +180,7 @@ func (s *codexSession) readRateLimits(timeout time.Duration) (quotas, error) {
 			return result, nil
 		}
 		s.resetLocked()
-		if retry && wasWarm {
+		if retry {
 			continue
 		}
 		return nil, err

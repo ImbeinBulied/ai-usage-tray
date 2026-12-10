@@ -75,8 +75,11 @@ func TestProviderAlertsAreDeduplicatedAcrossRetries(t *testing.T) {
 	}
 
 	health[0].LastSuccess = now.Add(time.Minute)
-	if next := providerAlerts(settings, result, health, now.Add(2*time.Minute), sent); len(next) != 1 {
-		t.Fatalf("expected a new alert after a successful recovery, got %+v", next)
+	if flapping := providerAlerts(settings, result, health, now.Add(2*time.Minute), sent); len(flapping) != 0 {
+		t.Fatalf("expected flapping alert within cooldown to be suppressed, got %+v", flapping)
+	}
+	if next := providerAlerts(settings, result, health, now.Add(16*time.Minute), sent); len(next) != 1 {
+		t.Fatalf("expected a new alert after recovery and cooldown, got %+v", next)
 	}
 }
 
