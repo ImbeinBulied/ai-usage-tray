@@ -592,6 +592,13 @@ class Tray:
         self.cancel("hover_open")
         self.full.hide(animate=False)
         self.compact.hide(animate=False)
+        old = getattr(self, "_context_menu", None)
+        if old is not None:
+            try:
+                old.unpost()
+                old.destroy()
+            except tk.TclError:
+                pass
         menu = tk.Menu(self.root, tearoff=False)
         menu.add_command(label="Open dashboard", command=self.show_full)
         menu.add_command(label="Monthly tokens", command=lambda: action("show-tokens"))
@@ -599,10 +606,8 @@ class Tray:
         menu.add_command(label="Refresh usage", command=lambda: action("refresh"))
         menu.add_command(label="Reset position", command=self.reset_position)
         menu.add_command(label="Quit", command=lambda: action("quit"))
-        try:
-            menu.tk_popup(event.x_root, event.y_root)
-        finally:
-            menu.grab_release()
+        self._context_menu = menu
+        menu.tk_popup(event.x_root, event.y_root)
 
     def reset_position(self):
         try:
