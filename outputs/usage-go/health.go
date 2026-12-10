@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -132,4 +133,21 @@ func providerHealthSummary(now time.Time) string {
 		return "All providers healthy · checked " + now.Format("15:04")
 	}
 	return "Unavailable or stale: " + strings.Join(unavailable, ", ")
+}
+
+func compactProviderHealthSummary() string {
+	issues := 0
+	for _, health := range providerStatus {
+		if health.LastError != "" || (health.LastSuccess.IsZero() && health.LastAttempt.IsZero()) {
+			issues++
+		}
+	}
+	switch issues {
+	case 0:
+		return "All healthy"
+	case 1:
+		return "1 issue"
+	default:
+		return fmt.Sprintf("%d issues", issues)
+	}
 }

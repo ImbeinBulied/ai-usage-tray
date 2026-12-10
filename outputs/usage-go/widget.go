@@ -224,14 +224,16 @@ func paintDashboard(d painter, now time.Time, drawButtons bool) {
 
 func paintDashboardFooter(d painter, now time.Time, drawButtons bool) {
 	snapshot := t3SnapshotLabel()
+	summary := status
+	if strings.HasPrefix(status, "All providers healthy") || strings.HasPrefix(status, "Unavailable or stale") {
+		summary = compactProviderHealthSummary()
+	}
 	switch {
 	case snapshot == "" || refreshing:
-		d.label(status, 14, actionY-1, 83, 21, 11, 400, muted, 0)
-	case strings.HasPrefix(status, "Checked "):
-		d.label(snapshot, 14, actionY-1, 83, 21, 11, 400, muted, 0)
+		d.label(summary, 14, actionY-1, 83, 21, 11, 400, muted, 0)
 	default:
-		d.label(status, 14, actionY-5, 83, 13, 10, 400, muted, 0)
-		d.label(snapshot, 14, actionY+8, 83, 13, 10, 400, muted, 0)
+		d.label(summary, 14, actionY-5, 83, 13, 10, 400, muted, 0)
+		d.label("T3 "+strings.TrimPrefix(snapshot, "T3 as of "), 14, actionY+8, 83, 13, 10, 400, muted, 0)
 	}
 	paintDashboardButtons(d, drawButtons)
 }
@@ -283,9 +285,9 @@ func paintHealthPanel(d painter, now time.Time, drawButtons bool) {
 	}
 
 	d.line(13, actionY-7, width-26, 2, ink)
-	footer := providerHealthSummary(now)
+	footer := compactProviderHealthSummary()
 	if refreshing {
-		footer = "Checking selected providers…"
+		footer = "Checking…"
 	}
 	d.label(footer, 14, actionY-1, 83, 21, 10, 400, muted, 0)
 	paintDashboardButtons(d, drawButtons)
@@ -337,7 +339,7 @@ func paintHistoryPanel(d painter, now time.Time, drawButtons bool) {
 	}
 
 	d.line(13, actionY-7, width-26, 2, ink)
-	footer := fmt.Sprintf("%d samples · 14 day history", historySampleCount())
+	footer := fmt.Sprintf("%d samples", historySampleCount())
 	d.label(footer, 14, actionY-1, 83, 21, 10, 400, muted, 0)
 	paintDashboardButtons(d, drawButtons)
 }
