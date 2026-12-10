@@ -592,22 +592,82 @@ class Tray:
         self.cancel("hover_open")
         self.full.hide(animate=False)
         self.compact.hide(animate=False)
+        self.hide_context_menu()
+
+        items = [
+            ("Open dashboard", self.show_full),
+            ("Monthly tokens", lambda: action("show-tokens")),
+            ("Provider health", lambda: action("show-health")),
+            ("Refresh usage", lambda: action("refresh")),
+            ("Reset position", self.reset_position),
+            ("Quit", lambda: action("quit")),
+        ]
+        win = tk.Toplevel(self.root)
+        win.withdraw()
+        win.title("AI Usage Tray menu")
+        win.attributes("-type", "utility")
+        win.attributes("-topmost", True)
+        win.resizable(False, False)
+        win.configure(bg=RULE, padx=1, pady=1)
+
+        body = tk.Frame(win, bg=PAPER, padx=4, pady=4)
+        body.pack(fill="both", expand=True)
+
+        def choose(callback):
+            self.hide_context_menu()
+            callback()
+
+        for label, callback in items:
+            btn = tk.Button(
+                body,
+                text=label,
+                anchor="w",
+                relief="flat",
+                bd=0,
+                padx=10,
+                pady=4,
+                bg=PAPER,
+                fg=INK,
+                activebackground="#323634",
+                activeforeground=INK,
+                highlightthickness=0,
+                cursor="hand2",
+                command=lambda cb=callback: choose(cb),
+            )
+            btn.pack(fill="x")
+
+        win.update_idletasks()
+        w = max(150, win.winfo_reqwidth())
+        h = win.winfo_reqheight()
+        x = min(max(8, event.x_root - w + 12), self.screen_width - w - 8)
+        y = event.y_root - h - 8
+        if y < 8:
+            y = min(event.y_root + 8, self.screen_height - h - 8)
+        win.geometry(f"{w}x{h}+{x}+{y}")
+        win.deiconify()
+        self.x11.prepare(win)
+        win.lift()
+        win.focus_force()
+        win.bind("<Escape>", lambda _e: self.hide_context_menu())
+        win.bind("<FocusOut>", lambda _e: self.root.after_idle(self.dismiss_context_menu))
+        self._context_menu = win
+
+    def hide_context_menu(self):
         old = getattr(self, "_context_menu", None)
+        self._context_menu = None
         if old is not None:
             try:
-                old.unpost()
                 old.destroy()
             except tk.TclError:
                 pass
-        menu = tk.Menu(self.root, tearoff=False)
-        menu.add_command(label="Open dashboard", command=self.show_full)
-        menu.add_command(label="Monthly tokens", command=lambda: action("show-tokens"))
-        menu.add_command(label="Provider health", command=lambda: action("show-health"))
-        menu.add_command(label="Refresh usage", command=lambda: action("refresh"))
-        menu.add_command(label="Reset position", command=self.reset_position)
-        menu.add_command(label="Quit", command=lambda: action("quit"))
-        self._context_menu = menu
-        menu.tk_popup(event.x_root, event.y_root)
+
+    def dismiss_context_menu(self):
+        menu = getattr(self, "_context_menu", None)
+        if menu is None:
+            return
+        focused = self.root.focus_displayof()
+        if focused is None or focused.winfo_toplevel() is not menu:
+            self.hide_context_menu()
 
     def reset_position(self):
         try:
