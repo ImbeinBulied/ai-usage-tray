@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"time"
 )
@@ -20,7 +21,10 @@ const (
 	hoverHeight = 356
 )
 
-var dashboardHealth bool
+var (
+	dashboardHealth  bool
+	dashboardHistory bool
+)
 
 func (d painter) label(s string, x, y, ww, hh, size, weight int, c color, align uintptr) {
 	d.text(s, x, y, ww, hh, size, weight, "Segoe UI Variable Text", c, align)
@@ -159,6 +163,10 @@ func paintDashboard(d painter, now time.Time, drawButtons bool) {
 		paintHealthPanel(d, now, drawButtons)
 		return
 	}
+	if dashboardHistory {
+		paintHistoryPanel(d, now, drawButtons)
+		return
+	}
 	d.fill(0, 0, width, height, rule)
 	d.fill(1, 1, width-2, height-2, paper)
 	d.text("Usage limits", 13, 9, 135, 25, 20, 700, "Cambria", ink, 0)
@@ -184,6 +192,13 @@ func paintDashboard(d painter, now time.Time, drawButtons bool) {
 			d.label(leftLabel, x+58, 153, 47, 19, 10, 400, muted, 0)
 			d.label(fmt.Sprintf("%.1f%%", max(0, q.Left-budget.afterToday)), x, 150, 58, 22, 18, 700, ink, 0)
 			d.label(fmt.Sprintf("Daily %.1f%%", budget.perDay), x, 200, 105, 15, 10, 400, muted, 0)
+		}
+		if forecast, yes := forecastUsage(c.Key, q, now); yes {
+			projectionColor := under
+			if forecast.BeforeReset {
+				projectionColor = over
+			}
+			d.label(compactProjection(forecast, now), x, 209, 105, 11, 9, 650, projectionColor, 0)
 		}
 		number := "—"
 		if ok {
@@ -211,27 +226,14 @@ func paintDashboardFooter(d painter, now time.Time, drawButtons bool) {
 	snapshot := t3SnapshotLabel()
 	switch {
 	case snapshot == "" || refreshing:
-		d.label(status, 14, actionY-1, 137, 21, 11, 400, muted, 0)
+		d.label(status, 14, actionY-1, 83, 21, 11, 400, muted, 0)
 	case strings.HasPrefix(status, "Checked "):
-		d.label(snapshot, 14, actionY-1, 137, 21, 11, 400, muted, 0)
+		d.label(snapshot, 14, actionY-1, 83, 21, 11, 400, muted, 0)
 	default:
-		d.label(status, 14, actionY-5, 137, 13, 10, 400, muted, 0)
-		d.label(snapshot, 14, actionY+8, 137, 13, 10, 400, muted, 0)
+		d.label(status, 14, actionY-5, 83, 13, 10, 400, muted, 0)
+		d.label(snapshot, 14, actionY+8, 83, 13, 10, 400, muted, 0)
 	}
-	if !drawButtons {
-		return
-	}
-	health := "Health"
-	if dashboardHealth {
-		health = "Usage"
-	}
-	d.button(health, 157, actionY, 64, 20, false)
-	refresh := "Refresh"
-	if refreshing {
-		refresh = "Refreshing…"
-	}
-	d.button(refresh, width-143, actionY, 73, 20, true)
-	d.button("Hide", width-63, actionY, 50, 20, false)
+	paintDashboardButtons(d, drawButtons)
 }
 
 func paintHealthPanel(d painter, now time.Time, drawButtons bool) {
@@ -285,17 +287,128 @@ func paintHealthPanel(d painter, now time.Time, drawButtons bool) {
 	if refreshing {
 		footer = "Checking selected providers…"
 	}
-	d.label(footer, 14, actionY-1, 137, 21, 10, 400, muted, 0)
+	d.label(footer, 14, actionY-1, 83, 21, 10, 400, muted, 0)
+	paintDashboardButtons(d, drawButtons)
+}
+
+func paintHistoryPanel(d painter, now time.Time, drawButtons bool) {
+	d.fill(0, 0, width, height, rule)
+	d.fill(1, 1, width-2, height-2, paper)
+	d.text("Usage history", 13, 9, 200, 25, 20, 700, "Cambria", ink, 0)
+	d.label("Consumption rate and projected depletion", 13, 32, width-26, 15, 10, 400, muted, 0)
+	d.line(13, 50, width-26, 2, ink)
+
+	keys := historyKeys()
+	if len(keys) == 0 {
+		d.label("History starts after the first successful usage check.", 14, 66, width-28, 20, 11, 400, muted, 0)
+	} else {
+		compactRows := len(keys) > 9
+		rowHeight := min(54, max(42, (actionY-65)/len(keys)))
+		y := 57
+		for i, key := range keys {
+			quota := data[key]
+			forecast, hasForecast := forecastUsage(key, quota, now)
+			nameWidth := 245
+			sparkY, projectionY := y+17, y+31
+			if compactRows {
+				nameWidth = 185
+				sparkY, projectionY = y+13, y+24
+			}
+			d.label(humanQuotaName(key), 14, y, nameWidth, 18, 12, 650, ink, 0)
+			d.label(percent(quota, true), 300, y, 54, 18, 12, 650, ink, 2)
+			paintSparkline(d, usageHistory[key].Samples, 205, sparkY, 149, 9, ink, track, forecast, hasForecast)
+			projection := "Collecting burn data"
+			projectionColor := muted
+			if hasForecast {
+				projection = formatProjection(forecast, quota)
+				projectionColor = under
+				if forecast.BeforeReset {
+					projectionColor = over
+				}
+			} else if len(usageHistory[key].Samples) == 0 {
+				projection = "Waiting for the next successful check"
+			}
+			d.label(projection, 14, projectionY, 340, 15, 10, 500, projectionColor, 0)
+			if i < len(keys)-1 {
+				d.line(14, y+rowHeight-4, width-29, 1, rule)
+			}
+			y += rowHeight
+		}
+	}
+
+	d.line(13, actionY-7, width-26, 2, ink)
+	footer := fmt.Sprintf("%d samples · 14 day history", historySampleCount())
+	d.label(footer, 14, actionY-1, 83, 21, 10, 400, muted, 0)
+	paintDashboardButtons(d, drawButtons)
+}
+
+func paintDashboardButtons(d painter, drawButtons bool) {
 	if !drawButtons {
 		return
 	}
-	d.button("Usage", 157, actionY, 64, 20, false)
+	history := "History"
+	if dashboardHistory {
+		history = "Usage"
+	}
+	health := "Health"
+	if dashboardHealth {
+		health = "Usage"
+	}
+	d.button(history, 100, actionY, 54, 20, false)
+	d.button(health, 157, actionY, 64, 20, false)
 	refresh := "Refresh"
 	if refreshing {
 		refresh = "Refreshing…"
 	}
 	d.button(refresh, width-143, actionY, 73, 20, true)
 	d.button("Hide", width-63, actionY, 50, 20, false)
+}
+
+func historyKeys() []string {
+	seen := map[string]bool{}
+	keys := make([]string, 0, len(data))
+	for _, column := range columns {
+		if _, ok := data[column.Key]; ok && !seen[column.Key] {
+			keys = append(keys, column.Key)
+			seen[column.Key] = true
+		}
+	}
+	remaining := make([]string, 0, len(data))
+	for key := range data {
+		if !seen[key] {
+			remaining = append(remaining, key)
+		}
+	}
+	sort.Strings(remaining)
+	return append(keys, remaining...)
+}
+
+func historySampleCount() int {
+	total := 0
+	for _, series := range usageHistory {
+		total += len(series.Samples)
+	}
+	return total
+}
+
+func paintSparkline(d painter, samples []usagePoint, x, y, ww, hh int, fg, bg color, forecast usageForecast, hasForecast bool) {
+	d.fill(x, y, ww, hh, bg)
+	if len(samples) < 2 {
+		return
+	}
+	start := 0
+	if len(samples) > 72 {
+		start = len(samples) - 72
+	}
+	points := samples[start:]
+	if hasForecast && forecast.BeforeReset {
+		fg = over
+	}
+	barWidth := max(1, ww/len(points))
+	for i, point := range points {
+		barHeight := max(1, int(math.Round(float64(hh-2)*limit(point.Left)/100)))
+		d.fill(x+i*ww/len(points), y+hh-1-barHeight, barWidth, barHeight, fg)
+	}
 }
 
 func healthTime(value time.Time) string {
