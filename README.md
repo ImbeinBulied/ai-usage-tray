@@ -26,8 +26,10 @@ peak-period transitions in a floating widget and, on Linux, a system tray.
 - Provides a provider health panel with source, timestamps, errors, and retry
   status.
 - Shows current-month token totals by provider and model from T3's local usage
-  history.
-- Refreshes providers in parallel and retries failed checks with backoff.
+  cache plus live local Codex session scans on refresh.
+- Refreshes providers in parallel using a warm `codex app-server`, pooled HTTP
+  keep-alive connections, and cached Antigravity OAuth tokens, retrying failed
+  checks with backoff.
 - Falls back to authenticated T3 quota snapshots for OpenCode Go and
   Antigravity when direct checks are unavailable.
 - Supports manual refresh with F5 or the dashboard buttons.
@@ -135,7 +137,10 @@ file.
 - Codex and OpenCode Go refresh every minute on Linux.
 - Antigravity refreshes every five minutes on Linux.
 - The current Windows build refreshes all providers every minute.
-- Manual refresh checks every configured provider immediately.
+- Manual refresh checks every configured provider immediately and rescans new
+  Codex session logs for monthly token totals.
+- Codex keeps a warm `codex app-server` process across refreshes and retries
+  once automatically if it closes unexpectedly.
 - Failed checks retry with increasing backoff.
 - Cached readings remain visible while a provider is temporarily unavailable.
 
@@ -150,8 +155,9 @@ the system tray menu on Linux.
 - Enable or disable provider connection failure warnings.
 
 Alerts use native desktop notifications. Duplicate alerts are suppressed for the
-same quota reset, the same pace day, or the same provider failure streak. Alert
-preferences and sent-alert state are stored locally.
+same quota reset, the same pace day, or the same provider failure streak, with a
+15-minute cooldown per provider to prevent notification spam on brief glitches.
+Alert preferences and sent-alert state are stored locally.
 
 Select **Health** in the dashboard to inspect all providers. The panel shows
 each provider's latest data source, last attempt, last success, next attempt,
@@ -163,10 +169,12 @@ Select **Tokens** in the dashboard to see the current calendar month's token
 totals for each provider. Each provider section lists its models in descending
 token order.
 
-Token totals come from T3's local `usage-summary-cache-v1.json`, which scans
-Codex, OpenCode, and Antigravity session history. Cached input tokens and
-reasoning tokens are included in the displayed combined total. The page shows
-the cache's last scan time and does not send session contents anywhere.
+Token totals use T3's local `usage-summary-cache-v1.json` as the baseline for
+Codex, OpenCode, and Antigravity, and also scan local Codex session logs
+(`~/.codex/sessions` or `$CODEX_HOME/sessions`) directly on startup and every
+refresh for any activity newer than the cache. Cached input tokens and reasoning
+tokens are included in the displayed combined total. The page shows the last
+scan time and does not send session contents anywhere.
 
 ## Local data and privacy
 
