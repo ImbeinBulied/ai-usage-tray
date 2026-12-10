@@ -1,0 +1,178 @@
+# AI Usage Tray
+
+A lightweight Windows and Linux desktop app for watching AI quota usage without
+leaving your current task.
+
+AI Usage Tray brings Codex, OpenCode Go, and Antigravity limits into one compact
+dashboard. It shows the remaining quota, reset times, daily pace, and DeepSeek
+peak-period transitions in a floating widget and, on Linux, a system tray.
+
+![AI Usage Tray dashboard](work/go-live-expanded.png)
+
+![AI Usage Tray compact preview](work/go-live-hover.png)
+
+## Features
+
+- Shows quota windows for Codex, OpenCode Go, and Antigravity in one place.
+- Shows how much of each long-lived quota remains for today based on daily pace.
+- Highlights whether usage is on pace, ahead of pace, or behind pace.
+- Displays reset dates and times, including short quota windows.
+- Provides a compact hover preview and a draggable floating launcher.
+- Supports Light, Dark, and Follow Windows themes on Windows.
+- Counts down DeepSeek peak and off-peak transitions for users who rely on
+  scheduled pricing or availability.
+- Warns during the final ten minutes before a DeepSeek transition.
+- Refreshes providers in parallel and retries failed checks with backoff.
+- Falls back to authenticated T3 quota snapshots for OpenCode Go and
+  Antigravity when direct checks are unavailable.
+- Supports manual refresh with F5 or the dashboard buttons.
+
+## Supported providers
+
+| Provider | Usage source | Fallback |
+| --- | --- | --- |
+| Codex | Signed-in `codex app-server` | Last cached reading |
+| OpenCode Go | OpenCode usage API | Signed-in T3 quota snapshot |
+| Antigravity | Antigravity CLI or direct OAuth check | Signed-in T3 quota snapshot |
+
+The app uses existing provider sign-ins. It does not ask for separate account
+credentials.
+
+## Quick start
+
+The application is in [`outputs/usage-go`](outputs/usage-go). Go 1.22 or newer
+is required.
+
+### Windows
+
+Build a windowless executable from PowerShell:
+
+```powershell
+cd outputs/usage-go
+go build -ldflags="-H windowsgui" -o UsageTray.exe .
+.\UsageTray.exe
+```
+
+The floating button appears near the bottom-right corner of the desktop. Click
+it to open the dashboard, hover it for the compact preview, or drag it to move
+it.
+
+### Linux
+
+Linux requires a desktop with StatusNotifierItem tray support, a D-Bus session,
+Python 3 with Tk, and an X11 display. KDE Plasma works directly. GNOME users may
+need an AppIndicator extension. KDE Wayland sessions can use XWayland.
+
+On Fedora, install the Tk bindings with:
+
+```sh
+sudo dnf install python3-tkinter
+```
+
+Build and run:
+
+```sh
+cd outputs/usage-go
+go build -o usage-tray .
+./usage-tray
+```
+
+Click the floating button for the dashboard, hover over it for the compact
+preview, or use the system tray menu. Click outside the dashboard or press
+Escape to dismiss it. Press F5 to refresh.
+
+## Provider setup
+
+### Codex
+
+Sign in with the Codex CLI and make `codex` available on `PATH`. The app reads
+rate limits from Codex's local app-server interface.
+
+### OpenCode Go
+
+Provide the key using any one of these methods:
+
+1. Set `OPENCODE_API_KEY`.
+2. Set `OPENCODE_GO_KEY_FILE` to a file containing the key.
+3. Keep the existing OpenCode sign-in in `auth.json`.
+
+On Linux, the default OpenCode data directory is
+`${XDG_DATA_HOME:-$HOME/.local/share}`. On Windows it is
+`%USERPROFILE%\.local\share`.
+
+### Antigravity
+
+Sign in through T3 Code, then verify that the Antigravity usage CLI is
+available. The app runs `agy usage --json`. Set `ANTIGRAVITY_USAGE_BIN` to use
+a specific binary.
+
+If the direct check fails, the app can use a signed-in T3 quota snapshot. The
+dashboard labels these readings as T3 snapshots and shows when T3 last checked
+them.
+
+## Check provider availability
+
+Run the diagnostic check if a provider is missing or stale:
+
+```sh
+cd outputs/usage-go
+go run . --check-providers
+```
+
+You can also pass a file path as a second argument to write the result to that
+file.
+
+## Refresh behavior
+
+- Codex and OpenCode Go refresh every minute on Linux.
+- Antigravity refreshes every five minutes on Linux.
+- The current Windows build refreshes all providers every minute.
+- Manual refresh checks every configured provider immediately.
+- Failed checks retry with increasing backoff.
+- Cached readings remain visible while a provider is temporarily unavailable.
+
+## Local data and privacy
+
+Provider credentials remain in the locations created by Codex, OpenCode, and
+T3. The app reads those existing sign-ins and makes requests directly to the
+corresponding provider services.
+
+The app stores small local caches and UI state so it can start quickly and show
+recent readings when a provider is unavailable.
+
+- Windows stores app data under `%LOCALAPPDATA%\AI Usage Tray`.
+- Linux stores app data under `$XDG_CONFIG_HOME/AI Usage Tray`, which defaults
+  to `~/.config/AI Usage Tray`.
+
+The cache files contain quota percentages, reset times, display position, and
+theme preferences. Provider API keys are not copied into these files.
+
+## Project layout
+
+```text
+outputs/
+  usage-go/              Go application for Windows and Linux
+  usage-*.html           Design and interaction previews
+work/
+  *.png                  Development screenshots
+  *.ps1                  Local verification and prototyping scripts
+```
+
+See [`outputs/usage-go/README.md`](outputs/usage-go/README.md) for additional
+package-specific build notes.
+
+## Development
+
+Run the Go tests from the application directory:
+
+```sh
+cd outputs/usage-go
+go test ./...
+```
+
+Run the Linux widget tests when Tk and an X11 display are available:
+
+```sh
+cd outputs/usage-go
+python3 widget_linux_test.py
+```
