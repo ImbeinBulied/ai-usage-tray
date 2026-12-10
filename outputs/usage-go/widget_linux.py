@@ -171,6 +171,7 @@ class Panel:
         self.canvas = tk.Canvas(self.window, bg=PAPER, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
         if interactive:
+            self.health = self.button("Health", 157, 64, lambda: action("health"), False)
             self.refresh = self.button("Refresh", 227, 73, lambda: action("refresh"), True)
             self.button("Hide", 307, 50, self.hide, False)
             self.window.bind("<Escape>", lambda _event: self.hide())
@@ -593,6 +594,7 @@ class Tray:
         self.compact.hide(animate=False)
         menu = tk.Menu(self.root, tearoff=False)
         menu.add_command(label="Open dashboard", command=self.show_full)
+        menu.add_command(label="Provider health", command=lambda: action("show-health"))
         menu.add_command(label="Refresh usage", command=lambda: action("refresh"))
         menu.add_command(label="Reset position", command=self.reset_position)
         menu.add_command(label="Quit", command=lambda: action("quit"))
@@ -659,6 +661,7 @@ class Tray:
             self.frame = frame
             self.full.commands = frame["Full"]
             self.compact.commands = frame["Compact"]
+            self.full.health.configure(text="Usage" if frame.get("HealthView") else "Health")
             self.full.refresh.configure(state="disabled" if frame["Refreshing"] else "normal",
                                         text="Refreshing…" if frame["Refreshing"] else "Refresh")
             for panel in (self.full, self.compact):

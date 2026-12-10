@@ -75,6 +75,7 @@ type memoryStatus struct {
 	Size, Load                                                                                                        uint32
 	TotalPhysical, AvailablePhysical, TotalCommit, AvailableCommit, TotalVirtual, AvailableVirtual, AvailableExtended uint64
 }
+
 var (
 	launch, dashboard, preview                  uintptr
 	dashboardOpen, hoverOpen, dragging, pressed bool
@@ -88,7 +89,7 @@ var (
 	status                                      = "Loading usage…"
 	period, remainingPeriod, alertPeriod        string
 	lastMinute                                  int64 = -1
-	fonts                                        = map[string]uintptr{}
+	fonts                                             = map[string]uintptr{}
 )
 
 const (
@@ -274,13 +275,15 @@ func startRefresh() {
 	if refreshing {
 		return
 	}
-	nextRefresh = time.Now().Add(time.Minute)
+	now := time.Now()
+	nextRefresh = now.Add(time.Minute)
 	if lowMemory() {
-		nextRefresh = time.Now().Add(5 * time.Second)
+		nextRefresh = now.Add(5 * time.Second)
 		status = "Waiting for memory"
 		repaint()
 		return
 	}
+	markProviderChecks(allProviders, now)
 	refreshing = true
 	status = "Refreshing…"
 	repaint()
@@ -296,15 +299,21 @@ func finishRefresh() {
 	refreshing = false
 	lastChecked = time.Now()
 	applyUsage(data, result, lastChecked)
+	recordProviderResult(allProviders, result, lastChecked)
+	var next [len(providers)]time.Time
 	if result.Success == [len(providers)]bool{true, true, true} {
 		retryBackoff = 0
 		nextRefresh = lastChecked.Add(time.Minute)
-		status = "Checked " + lastChecked.Format("15:04")
 	} else {
 		retryBackoff = nextRetryDelay()
 		nextRefresh = lastChecked.Add(retryBackoff)
-		status = "Some usage may be stale"
 	}
+	for i := range providers {
+		next[i] = nextRefresh
+	}
+	setProviderNextAttempt(allProviders, next)
+	status = providerHealthSummary(lastChecked)
+	publishAlerts(evaluateAlerts(result, lastChecked))
 	repaint()
 }
 func contextMenu() {
@@ -312,7 +321,30 @@ func contextMenu() {
 	menu := u("CreatePopupMenu")
 	defer u("DestroyMenu", menu)
 	u("AppendMenuW", menu, 0, 1, uintptr(unsafe.Pointer(wide("Open usage"))))
+	u("AppendMenuW", menu, 0, 5, uintptr(unsafe.Pointer(wide("Provider health"))))
 	u("AppendMenuW", menu, 0, 2, uintptr(unsafe.Pointer(wide("Refresh"))))
+	checkFlag := func(checked bool) uintptr {
+		if checked {
+			return 0x8
+		}
+		return 0
+	}
+	alerts := u("CreatePopupMenu")
+	if alerts != 0 {
+		u("AppendMenuW", alerts, checkFlag(alertConfig.Enabled), 20, uintptr(unsafe.Pointer(wide("Enabled"))))
+		low := u("CreatePopupMenu")
+		if low != 0 {
+			for i, threshold := range []float64{5, 10, 20, 30} {
+				name := fmt.Sprintf("%g%% left", threshold)
+				u("AppendMenuW", low, checkFlag(alertConfig.LowQuotaPercent == threshold), uintptr(21+i), uintptr(unsafe.Pointer(wide(name))))
+			}
+			u("AppendMenuW", alerts, 0x10, low, uintptr(unsafe.Pointer(wide("Low quota threshold"))))
+		}
+		u("AppendMenuW", alerts, 0x800, 0, 0)
+		u("AppendMenuW", alerts, checkFlag(alertConfig.Pace), 25, uintptr(unsafe.Pointer(wide("Over-pace warnings"))))
+		u("AppendMenuW", alerts, checkFlag(alertConfig.ProviderErrors), 26, uintptr(unsafe.Pointer(wide("Provider failure warnings"))))
+		u("AppendMenuW", menu, 0x10, alerts, uintptr(unsafe.Pointer(wide("Alerts"))))
+	}
 	theme := u("CreatePopupMenu")
 	if theme != 0 {
 		for i, item := range []struct {
@@ -339,6 +371,10 @@ func contextMenu() {
 		showDashboard()
 	case 2:
 		startRefresh()
+	case 5:
+		dashboardHealth = true
+		showDashboard()
+		repaint()
 	case 3:
 		_ = os.Remove(positionFile)
 		placeButton()
@@ -350,6 +386,18 @@ func contextMenu() {
 		setTheme(themeDark)
 	case 12:
 		setTheme(themeWindows)
+	case 20:
+		alertConfig.Enabled = !alertConfig.Enabled
+		saveAlertSettings()
+	case 21, 22, 23, 24:
+		alertConfig.LowQuotaPercent = []float64{5, 10, 20, 30}[int(command)-21]
+		saveAlertSettings()
+	case 25:
+		alertConfig.Pace = !alertConfig.Pace
+		saveAlertSettings()
+	case 26:
+		alertConfig.ProviderErrors = !alertConfig.ProviderErrors
+		saveAlertSettings()
 	}
 }
 func inRect(x, y int32, r rect) bool { return r.contains(point{x, y}) }
@@ -431,6 +479,9 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 			x, y := int32(int16(lparam)), int32(int16(lparam>>16))
 			switch {
 
+			case inRect(x, y, rect{157, actionY, 221, actionY + 20}):
+				dashboardHealth = !dashboardHealth
+				redrawn(dashboard)
 			case inRect(x, y, rect{width - 143, actionY, width - 70, actionY + 20}):
 				startRefresh()
 			case inRect(x, y, rect{width - 63, actionY, width - 12, actionY + 20}):
@@ -481,6 +532,8 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 				}
 			case 4:
 				animatePill(time.Now())
+			case alertTimerID:
+				removeSystemAlert()
 			case 3:
 				if !dashboardOpen {
 					u("KillTimer", launch, 3)
@@ -551,6 +604,8 @@ func run() {
 	}
 	positionFile = filepath.Join(os.Getenv("LOCALAPPDATA"), "AI Usage Tray", "position.txt")
 	loadTheme()
+	loadAlertSettings()
+	loadProviderHealth()
 	loadPacePlans()
 	loadUsageCache(data, time.Now())
 	instance := k("GetModuleHandleW", 0)

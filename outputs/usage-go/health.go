@@ -1,0 +1,135 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+type providerHealth struct {
+	LastAttempt time.Time `json:"lastAttempt"`
+	LastSuccess time.Time `json:"lastSuccess"`
+	LastError   string    `json:"lastError"`
+	Source      string    `json:"source"`
+	NextAttempt time.Time `json:"nextAttempt"`
+	Checking    bool      `json:"-"`
+}
+
+type healthStore struct {
+	Providers [len(providers)]providerHealth `json:"providers"`
+}
+
+var providerStatus [len(providers)]providerHealth
+
+func providerHealthFile() string {
+	if positionFile == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(positionFile), "provider-health.json")
+}
+
+func loadProviderHealth() {
+	path := providerHealthFile()
+	if path == "" {
+		return
+	}
+	var stored healthStore
+	if readJSON(path, &stored) == nil {
+		providerStatus = stored.Providers
+	}
+}
+
+func saveProviderHealth() {
+	path := providerHealthFile()
+	if path == "" {
+		return
+	}
+	if os.MkdirAll(filepath.Dir(path), 0700) != nil {
+		return
+	}
+	body, err := json.Marshal(healthStore{Providers: providerStatus})
+	if err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "health-*.tmp")
+	if err != nil {
+		return
+	}
+	defer os.Remove(tmp.Name())
+	_, writeErr := tmp.Write(body)
+	closeErr := tmp.Close()
+	if writeErr == nil && closeErr == nil {
+		_ = os.Rename(tmp.Name(), path)
+	}
+}
+
+func markProviderChecks(selected refreshSelection, now time.Time) {
+	for i := range providers {
+		if selected[i] {
+			providerStatus[i].Checking = true
+			providerStatus[i].LastAttempt = now
+		}
+	}
+}
+
+func providerSource(source quotas, name string) string {
+	prefix := name + "/"
+	for key, q := range source {
+		if strings.HasPrefix(key, prefix) && !q.CheckedAt.IsZero() {
+			return "T3 snapshot"
+		}
+	}
+	return "Live"
+}
+
+func recordProviderResult(selected refreshSelection, result refreshResult, now time.Time) {
+	for i, provider := range providers {
+		if !selected[i] {
+			continue
+		}
+		health := &providerStatus[i]
+		health.Checking = false
+		health.LastAttempt = now
+		if result.Success[i] {
+			health.LastSuccess = now
+			health.LastError = ""
+			health.Source = providerSource(result.Data, provider.name)
+		} else {
+			health.LastError = result.Errors[i]
+			health.Source = "Cached"
+		}
+	}
+	saveProviderHealth()
+}
+
+func setProviderNextAttempt(selected refreshSelection, next [len(providers)]time.Time) {
+	for i := range providers {
+		if selected[i] {
+			providerStatus[i].NextAttempt = next[i]
+		}
+	}
+	saveProviderHealth()
+}
+
+func providerHealthSummary(now time.Time) string {
+	var unavailable []string
+	for i, provider := range providers {
+		health := providerStatus[i]
+		if health.Checking {
+			continue
+		}
+		if health.LastError != "" {
+			unavailable = append(unavailable, provider.name)
+			continue
+		}
+		if health.LastSuccess.IsZero() && health.LastAttempt.IsZero() {
+			unavailable = append(unavailable, provider.name)
+		}
+	}
+	if len(unavailable) == 0 {
+		return "All providers healthy · checked " + now.Format("15:04")
+	}
+	return "Unavailable or stale: " + strings.Join(unavailable, ", ")
+}

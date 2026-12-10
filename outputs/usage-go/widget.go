@@ -20,6 +20,8 @@ const (
 	hoverHeight = 356
 )
 
+var dashboardHealth bool
+
 func (d painter) label(s string, x, y, ww, hh, size, weight int, c color, align uintptr) {
 	d.text(s, x, y, ww, hh, size, weight, "Segoe UI Variable Text", c, align)
 }
@@ -153,6 +155,10 @@ func t3SnapshotLabel() string {
 }
 
 func paintDashboard(d painter, now time.Time, drawButtons bool) {
+	if dashboardHealth {
+		paintHealthPanel(d, now, drawButtons)
+		return
+	}
 	d.fill(0, 0, width, height, rule)
 	d.fill(1, 1, width-2, height-2, paper)
 	d.text("Usage limits", 13, 9, 135, 25, 20, 700, "Cambria", ink, 0)
@@ -198,25 +204,122 @@ func paintDashboard(d painter, now time.Time, drawButtons bool) {
 	d.line(13, 222, width-26, 1, rule)
 	paintOthers(d, now)
 	d.line(13, actionY-7, width-26, 2, ink)
+	paintDashboardFooter(d, now, drawButtons)
+}
+
+func paintDashboardFooter(d painter, now time.Time, drawButtons bool) {
 	snapshot := t3SnapshotLabel()
 	switch {
 	case snapshot == "" || refreshing:
-		d.label(status, 14, actionY-1, 185, 21, 11, 400, muted, 0)
+		d.label(status, 14, actionY-1, 137, 21, 11, 400, muted, 0)
 	case strings.HasPrefix(status, "Checked "):
-		d.label(snapshot, 14, actionY-1, 185, 21, 11, 400, muted, 0)
+		d.label(snapshot, 14, actionY-1, 137, 21, 11, 400, muted, 0)
 	default:
-		d.label(status, 14, actionY-5, 185, 13, 10, 400, muted, 0)
-		d.label(snapshot, 14, actionY+8, 185, 13, 10, 400, muted, 0)
+		d.label(status, 14, actionY-5, 137, 13, 10, 400, muted, 0)
+		d.label(snapshot, 14, actionY+8, 137, 13, 10, 400, muted, 0)
 	}
 	if !drawButtons {
 		return
 	}
+	health := "Health"
+	if dashboardHealth {
+		health = "Usage"
+	}
+	d.button(health, 157, actionY, 64, 20, false)
 	refresh := "Refresh"
 	if refreshing {
 		refresh = "Refreshing…"
 	}
 	d.button(refresh, width-143, actionY, 73, 20, true)
 	d.button("Hide", width-63, actionY, 50, 20, false)
+}
+
+func paintHealthPanel(d painter, now time.Time, drawButtons bool) {
+	d.fill(0, 0, width, height, rule)
+	d.fill(1, 1, width-2, height-2, paper)
+	d.text("Provider health", 13, 9, 200, 25, 20, 700, "Cambria", ink, 0)
+	d.label("Live checks, snapshots, and retries", 13, 32, width-26, 15, 10, 400, muted, 0)
+	d.line(13, 50, width-26, 2, ink)
+
+	y := 60
+	for i, provider := range providers {
+		health := providerStatus[i]
+		status, statusColor := "Not checked", muted
+		switch {
+		case health.Checking:
+			status, statusColor = "Checking…", onPaceColor()
+		case health.LastError != "":
+			status, statusColor = "Unavailable", over
+		case health.Source != "":
+			status, statusColor = health.Source, under
+		}
+		d.label(provider.name, 14, y, 225, 20, 14, 700, ink, 0)
+		d.label(status, 250, y, 105, 20, 11, 650, statusColor, 2)
+		d.label("Last attempt", 14, y+25, 92, 13, 10, 400, muted, 0)
+		d.label(healthTime(health.LastAttempt), 99, y+25, 105, 13, 10, 500, ink, 0)
+		d.label("Last success", 213, y+25, 88, 13, 10, 400, muted, 0)
+		d.label(healthTime(health.LastSuccess), 295, y+25, 60, 13, 10, 500, ink, 2)
+		d.label("Next attempt", 14, y+45, 92, 13, 10, 400, muted, 0)
+		d.label(healthNext(health.NextAttempt, now), 99, y+45, 120, 13, 10, 500, ink, 0)
+		result := health.LastError
+		resultColor := muted
+		if result == "" {
+			if health.LastSuccess.IsZero() {
+				result = "No successful check recorded"
+			} else {
+				result = "No error recorded"
+			}
+		} else {
+			resultColor = over
+		}
+		d.label("Latest result", 14, y+67, 84, 13, 10, 400, muted, 0)
+		d.label(result, 99, y+67, 256, 32, 10, 500, resultColor, 0)
+		if i < len(providers)-1 {
+			d.line(14, y+112, width-29, 1, rule)
+		}
+		y += 123
+	}
+
+	d.line(13, actionY-7, width-26, 2, ink)
+	footer := providerHealthSummary(now)
+	if refreshing {
+		footer = "Checking selected providers…"
+	}
+	d.label(footer, 14, actionY-1, 137, 21, 10, 400, muted, 0)
+	if !drawButtons {
+		return
+	}
+	d.button("Usage", 157, actionY, 64, 20, false)
+	refresh := "Refresh"
+	if refreshing {
+		refresh = "Refreshing…"
+	}
+	d.button(refresh, width-143, actionY, 73, 20, true)
+	d.button("Hide", width-63, actionY, 50, 20, false)
+}
+
+func healthTime(value time.Time) string {
+	if value.IsZero() {
+		return "—"
+	}
+	return value.Local().Format("Jan 2 15:04")
+}
+
+func healthNext(value, now time.Time) string {
+	if value.IsZero() {
+		return "—"
+	}
+	remaining := value.Sub(now)
+	if remaining <= 0 {
+		return "Due now"
+	}
+	if remaining < time.Minute {
+		return fmt.Sprintf("in %ds", max(1, int(remaining.Seconds())))
+	}
+	if remaining < time.Hour {
+		return fmt.Sprintf("in %dm", int(remaining.Minutes())+1)
+	}
+	return value.Local().Format("Jan 2 15:04")
 }
 func paintOthers(d painter, now time.Time) {
 	y := 232

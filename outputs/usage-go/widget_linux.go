@@ -136,8 +136,9 @@ func (w *desktopWidget) update(view string, now time.Time) {
 		Remaining       float64
 		Period, Warning string
 		Refreshing      bool
+		HealthView      bool
 		DeepSeek        *deepSeekTransition
 	}{
-		w.full, w.compact, data["Codex/Weekly"].Left, period, alertPeriod, refreshing, upcomingDeepSeekTransition(now),
+		w.full, w.compact, data["Codex/Weekly"].Left, period, alertPeriod, refreshing, dashboardHealth, upcomingDeepSeekTransition(now),
 	})
 }
