@@ -175,13 +175,13 @@ class HoverTest(unittest.TestCase):
         })
         self.assertEqual(self.tray.full.health.cget("text"), "Health")
 
-    def test_history_button_emits_action_and_tracks_active_view(self):
+    def test_tokens_button_emits_action_and_tracks_active_view(self):
         self.tray.motion = 0
         self.tray.show_full()
         self.pump()
         with patch.object(widget, "action") as mock_action:
-            self.tray.full.history.invoke()
-            mock_action.assert_called_once_with("history")
+            self.tray.full.tokens.invoke()
+            mock_action.assert_called_once_with("tokens")
         self.tray.update_frame({
             "Full": [],
             "Compact": [],
@@ -189,9 +189,9 @@ class HoverTest(unittest.TestCase):
             "Period": "Off-peak",
             "Warning": "",
             "Refreshing": False,
-            "HistoryView": True,
+            "TokensView": True,
         })
-        self.assertEqual(self.tray.full.history.cget("text"), "Usage")
+        self.assertEqual(self.tray.full.tokens.cget("text"), "Usage")
         self.tray.update_frame({
             "Full": [],
             "Compact": [],
@@ -199,9 +199,12 @@ class HoverTest(unittest.TestCase):
             "Period": "Off-peak",
             "Warning": "",
             "Refreshing": False,
-            "HistoryView": False,
+            "TokensView": False,
         })
-        self.assertEqual(self.tray.full.history.cget("text"), "History")
+        self.assertEqual(self.tray.full.tokens.cget("text"), "Tokens")
+        labels = [child.cget("text") for child in self.tray.full.window.winfo_children()
+                  if isinstance(child, tk.Button)]
+        self.assertNotIn("Hide", labels)
 
 
 if __name__ == "__main__":

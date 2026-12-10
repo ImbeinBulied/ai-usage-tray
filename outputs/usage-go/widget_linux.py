@@ -171,10 +171,9 @@ class Panel:
         self.canvas = tk.Canvas(self.window, bg=PAPER, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
         if interactive:
-            self.history = self.button("History", 100, 54, lambda: action("history"), False)
+            self.tokens = self.button("Tokens", 100, 54, lambda: action("tokens"), False)
             self.health = self.button("Health", 157, 64, lambda: action("health"), False)
-            self.refresh = self.button("Refresh", 227, 73, lambda: action("refresh"), True)
-            self.button("Hide", 307, 50, self.hide, False)
+            self.refresh = self.button("Refresh", 227, 130, lambda: action("refresh"), True)
             self.window.bind("<Escape>", lambda _event: self.hide())
             self.window.bind("<F5>", lambda _event: action("refresh"))
             self.window.bind("<Map>", self.on_map)
@@ -595,7 +594,7 @@ class Tray:
         self.compact.hide(animate=False)
         menu = tk.Menu(self.root, tearoff=False)
         menu.add_command(label="Open dashboard", command=self.show_full)
-        menu.add_command(label="Usage history", command=lambda: action("show-history"))
+        menu.add_command(label="Monthly tokens", command=lambda: action("show-tokens"))
         menu.add_command(label="Provider health", command=lambda: action("show-health"))
         menu.add_command(label="Refresh usage", command=lambda: action("refresh"))
         menu.add_command(label="Reset position", command=self.reset_position)
@@ -663,7 +662,7 @@ class Tray:
             self.frame = frame
             self.full.commands = frame["Full"]
             self.compact.commands = frame["Compact"]
-            self.full.history.configure(text="Usage" if frame.get("HistoryView") else "History")
+            self.full.tokens.configure(text="Usage" if frame.get("TokensView") else "Tokens")
             self.full.health.configure(text="Usage" if frame.get("HealthView") else "Health")
             self.full.refresh.configure(state="disabled" if frame["Refreshing"] else "normal",
                                         text="Refreshing…" if frame["Refreshing"] else "Refresh")

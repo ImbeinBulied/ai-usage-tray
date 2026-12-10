@@ -144,7 +144,6 @@ func hasFresherData(data quotas, prefix string, snapshotTime, now time.Time) boo
 
 func applyUsage(data quotas, result refreshResult, now time.Time) {
 	filtered := make(quotas, len(result.Data))
-	accepted := refreshSelection{}
 	for key, value := range result.Data {
 		filtered[key] = value
 	}
@@ -163,7 +162,6 @@ func applyUsage(data quotas, result refreshResult, now time.Time) {
 			continue
 		}
 		anySuccess = true
-		accepted[i] = true
 		for key := range data {
 			if strings.HasPrefix(key, prefix) {
 				delete(data, key)
@@ -176,7 +174,6 @@ func applyUsage(data quotas, result refreshResult, now time.Time) {
 	}
 	if anySuccess {
 		saveUsageCache(data)
-		recordUsageHistory(accepted, data, now)
 	}
 }
 

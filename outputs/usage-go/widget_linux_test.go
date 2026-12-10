@@ -65,53 +65,55 @@ func TestHealthPanelReportsProviderState(t *testing.T) {
 	}
 }
 
-func TestHistoryPanelRendersSparklineAndProjectedDepletion(t *testing.T) {
-	originalHistory := usageHistory
-	originalData := data
-	originalHistoryView := dashboardHistory
+func TestTokensPanelRendersProviderAndModelTotals(t *testing.T) {
+	originalTokens := monthlyTokens
+	originalView := dashboardTokens
 	t.Cleanup(func() {
-		usageHistory = originalHistory
-		data = originalData
-		dashboardHistory = originalHistoryView
+		monthlyTokens = originalTokens
+		dashboardTokens = originalView
 	})
 
 	now := time.Date(2026, 12, 10, 14, 30, 0, 0, time.UTC)
-	reset := now.Add(24 * time.Hour)
-	dashboardHistory = true
-	data = quotas{"Codex/Weekly": {Left: 50, Reset: reset, Length: week}}
-	usageHistory = map[string]usageSeries{
-		"Codex/Weekly": {
-			Reset:  reset,
-			Length: week,
-			Samples: []usagePoint{
-				{At: now.Add(-2 * time.Hour), Left: 80},
-				{At: now.Add(-10 * time.Minute), Left: 60},
-			},
+	dashboardTokens = true
+	monthlyTokens = monthlyTokenUsage{
+		Available: true,
+		Month:     time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+		ReadAt:    time.Time{},
+		Providers: []tokenProviderUsage{
+			{Provider: "codex", Tokens: 1_650_000_000, Models: []tokenModelUsage{{Model: "gpt-6.2-sol", Tokens: 1_650_000_000}}},
+			{Provider: "opencode"},
+			{Provider: "antigravity", Tokens: 376_000_000, Models: []tokenModelUsage{{Model: "gemini-4-neon", Tokens: 376_000_000}}},
 		},
 	}
 
 	var commands []drawCommand
-	paintDashboard(painter{&commands}, now, false)
+	paintDashboard(painter{&commands}, now, true)
 	text := map[string]bool{}
-	sparklineFills := 0
 	for _, command := range commands {
 		if command.Kind == "text" {
 			text[command.Text] = true
 		}
-		if command.Kind == "fill" && command.X == 205 && command.Y >= 74 && command.Y < 83 {
-			sparklineFills++
-		}
 	}
 	for _, want := range []string{
-		"Usage history",
-		"Codex Weekly",
-		"15%/h · projected empty in 3h 20m",
+		"Monthly tokens",
+		"Dec 2026 · local T3 usage cache",
+		"Codex",
+		"gpt-6.2-sol",
+		"1.65B",
+		"OpenCode",
+		"Antigravity",
+		"gemini-4-neon",
+		"376.00M",
+		"2 models",
+		"Usage",
+		"Health",
+		"Refresh",
 	} {
 		if !text[want] {
-			t.Errorf("history panel did not render %q in %#v", want, text)
+			t.Errorf("tokens panel did not render %q in %#v", want, text)
 		}
 	}
-	if sparklineFills < 2 {
-		t.Fatalf("expected history samples to draw a sparkline, got %d fills", sparklineFills)
+	if text["Hide"] {
+		t.Fatal("tokens panel still renders a Hide button")
 	}
 }
