@@ -12,8 +12,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -39,8 +41,13 @@ func readJSON(path string, out any) error {
 }
 
 var client = &http.Client{
-	Timeout:   10 * time.Second,
-	Transport: &http.Transport{DisableKeepAlives: true, Proxy: http.ProxyFromEnvironment},
+	Timeout: 10 * time.Second,
+	Transport: &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     90 * time.Second,
+	},
 	CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	},
@@ -70,71 +77,170 @@ func api(method, address, auth, content, agent string, body io.Reader, out any) 
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(out)
 }
-func codex() (quotas, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	cmd := codexCommand(ctx)
+type codexSession struct {
+	mu     sync.Mutex
+	cmd    *exec.Cmd
+	in     io.WriteCloser
+	lines  chan []byte
+	done   chan struct{}
+	nextID int
+}
+
+var codexClient codexSession
+
+func (s *codexSession) resetLocked() {
+	if s.in != nil {
+		_ = s.in.Close()
+		s.in = nil
+	}
+	if s.cmd != nil {
+		if s.cmd.Process != nil {
+			_ = s.cmd.Process.Kill()
+		}
+		_ = s.cmd.Wait()
+		s.cmd = nil
+	}
+	s.lines = nil
+	s.done = nil
+	s.nextID = 0
+}
+
+func (s *codexSession) startLocked() error {
+	if s.cmd != nil {
+		select {
+		case <-s.done:
+			s.resetLocked()
+		default:
+			return nil
+		}
+	}
+	cmd := codexCommand(context.Background())
 	in, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	out, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, err
+		_ = in.Close()
+		return err
 	}
 	if err = cmd.Start(); err != nil {
-		return nil, err
+		_ = in.Close()
+		return err
 	}
-	defer func() { in.Close(); cmd.Process.Kill(); cmd.Wait() }()
+	lines := make(chan []byte, 32)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		scan := bufio.NewScanner(out)
+		scan.Buffer(make([]byte, 8192), 1<<20)
+		for scan.Scan() {
+			b := append([]byte(nil), scan.Bytes()...)
+			lines <- b
+		}
+	}()
 	for _, message := range []string{
 		"{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"usage_tray\",\"title\":\"Usage Tray\",\"version\":\"2.0\"}}}",
 		"{\"method\":\"initialized\",\"params\":{}}",
-		"{\"id\":2,\"method\":\"account/rateLimits/read\"}",
 	} {
 		if _, err = fmt.Fprintln(in, message); err != nil {
-			return nil, err
+			_ = in.Close()
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			_ = cmd.Wait()
+			return err
 		}
 	}
+	s.cmd = cmd
+	s.in = in
+	s.lines = lines
+	s.done = done
+	s.nextID = 1
+	return nil
+}
+
+func (s *codexSession) readRateLimits(timeout time.Duration) (quotas, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for attempt := 0; attempt < 2; attempt++ {
+		wasWarm := s.cmd != nil
+		if err := s.startLocked(); err != nil {
+			return nil, err
+		}
+		s.nextID++
+		reqID := s.nextID
+		if _, err := fmt.Fprintf(s.in, "{\"id\":%d,\"method\":\"account/rateLimits/read\"}\n", reqID); err != nil {
+			s.resetLocked()
+			if wasWarm {
+				continue
+			}
+			return nil, err
+		}
+		timer := time.NewTimer(timeout)
+		result, retry, err := s.waitRateLimitsLocked(reqID, timer)
+		timer.Stop()
+		if err == nil {
+			return result, nil
+		}
+		s.resetLocked()
+		if retry && wasWarm {
+			continue
+		}
+		return nil, err
+	}
+	return nil, errors.New("Codex limits unavailable")
+}
+
+func (s *codexSession) waitRateLimitsLocked(reqID int, timer *time.Timer) (quotas, bool, error) {
 	type window struct {
 		UsedPercent        *float64
 		ResetsAt           int64
 		WindowDurationMins int
 	}
-	scan := bufio.NewScanner(out)
-	scan.Buffer(make([]byte, 8192), 1<<20)
-	for scan.Scan() {
-		var m struct {
-			ID     int
-			Result struct {
-				RateLimits struct{ Primary, Secondary window }
-			}
-		}
-		if json.Unmarshal(scan.Bytes(), &m) != nil || m.ID != 2 {
-			continue
-		}
-		result := quotas{}
-		for _, w := range []window{m.Result.RateLimits.Primary, m.Result.RateLimits.Secondary} {
-			key := ""
-			switch w.WindowDurationMins {
-			case 300:
-				key = "Codex/5h"
-			case 10080:
-				key = "Codex/Weekly"
-			}
-			if key != "" && w.UsedPercent != nil {
-				var reset time.Time
-				if w.ResetsAt != 0 {
-					reset = time.Unix(w.ResetsAt, 0)
+	for {
+		select {
+		case line := <-s.lines:
+			var m struct {
+				ID     int
+				Result struct {
+					RateLimits struct{ Primary, Secondary window }
 				}
-				result[key] = quota{Left: limit(100 - *w.UsedPercent), Reset: reset, Length: time.Duration(w.WindowDurationMins) * time.Minute}
 			}
+			if json.Unmarshal(line, &m) != nil || m.ID != reqID {
+				continue
+			}
+			result := quotas{}
+			for _, w := range []window{m.Result.RateLimits.Primary, m.Result.RateLimits.Secondary} {
+				key := ""
+				switch w.WindowDurationMins {
+				case 300:
+					key = "Codex/5h"
+				case 10080:
+					key = "Codex/Weekly"
+				}
+				if key != "" && w.UsedPercent != nil {
+					var reset time.Time
+					if w.ResetsAt != 0 {
+						reset = time.Unix(w.ResetsAt, 0)
+					}
+					result[key] = quota{Left: limit(100 - *w.UsedPercent), Reset: reset, Length: time.Duration(w.WindowDurationMins) * time.Minute}
+				}
+			}
+			if len(result) > 0 {
+				return result, false, nil
+			}
+			return nil, false, errors.New("Codex limits unavailable")
+		case <-s.done:
+			return nil, true, errors.New("Codex limits unavailable")
+		case <-timer.C:
+			return nil, false, errors.New("Codex limits timed out")
 		}
-		if len(result) > 0 {
-			return result, nil
-		}
-		break
 	}
-	return nil, errors.New("Codex limits unavailable")
+}
+
+func codex() (quotas, error) {
+	return codexClient.readRateLimits(15 * time.Second)
 }
 func openCode() (quotas, error) {
 	result, err := openCodeLive()
@@ -208,6 +314,51 @@ func antigravity() (quotas, error) {
 	return t3Fallback(result, err, antigravityT3Cache)
 }
 
+var antigravityOAuthCache struct {
+	mu           sync.Mutex
+	refreshToken string
+	accessToken  string
+	expiresAt    time.Time
+}
+
+func antigravityAccessToken(auth map[string]string) (string, error) {
+	refreshToken := auth["refresh_token"]
+	antigravityOAuthCache.mu.Lock()
+	if antigravityOAuthCache.refreshToken == refreshToken &&
+		antigravityOAuthCache.accessToken != "" &&
+		time.Now().Add(time.Minute).Before(antigravityOAuthCache.expiresAt) {
+		tok := antigravityOAuthCache.accessToken
+		antigravityOAuthCache.mu.Unlock()
+		return tok, nil
+	}
+	antigravityOAuthCache.mu.Unlock()
+
+	vals := url.Values{"grant_type": {"refresh_token"}}
+	for _, key := range []string{"client_id", "client_secret", "refresh_token"} {
+		if auth[key] == "" {
+			return "", errors.New("Antigravity sign-in incomplete")
+		}
+		vals.Set(key, auth[key])
+	}
+	var token struct {
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int    `json:"expires_in"`
+	}
+	if err := api("POST", "https://oauth2.googleapis.com/token", "", "application/x-www-form-urlencoded", "", strings.NewReader(vals.Encode()), &token); err != nil {
+		return "", err
+	}
+	ttl := time.Duration(token.ExpiresIn) * time.Second
+	if ttl <= 0 {
+		ttl = 55 * time.Minute
+	}
+	antigravityOAuthCache.mu.Lock()
+	antigravityOAuthCache.refreshToken = refreshToken
+	antigravityOAuthCache.accessToken = token.AccessToken
+	antigravityOAuthCache.expiresAt = time.Now().Add(ttl)
+	antigravityOAuthCache.mu.Unlock()
+	return token.AccessToken, nil
+}
+
 func antigravityLive() (quotas, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -240,17 +391,8 @@ func antigravityLive() (quotas, error) {
 			auth[key] = value
 		}
 	}
-	vals := url.Values{"grant_type": {"refresh_token"}}
-	for _, key := range []string{"client_id", "client_secret", "refresh_token"} {
-		if auth[key] == "" {
-			return nil, errors.New("Antigravity sign-in incomplete")
-		}
-		vals.Set(key, auth[key])
-	}
-	var token struct {
-		AccessToken string `json:"access_token"`
-	}
-	if err := api("POST", "https://oauth2.googleapis.com/token", "", "application/x-www-form-urlencoded", "", strings.NewReader(vals.Encode()), &token); err != nil {
+	accessToken, err := antigravityAccessToken(auth)
+	if err != nil {
 		return nil, err
 	}
 	body := map[string]string{}
@@ -267,33 +409,35 @@ func antigravityLive() (quotas, error) {
 		DisplayName string
 		Buckets     []bucket
 	}
-	result := quotas{}
-	primary := quotas{}
-	standby := quotas{}
-	for i, host := range []string{"daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com"} {
-		var response struct {
-			Groups  []group
-			Buckets []bucket
-		}
-		if api("POST", "https://"+host+"/v1internal:retrieveUserQuotaSummary", token.AccessToken, "application/json", "antigravity/hub/2.26.0 (aidev_client; os_type=win32; arch=x64; cl=963137146)", bytes.NewReader(payload), &response) != nil {
-			continue
-		}
-		out := primary
-		if i > 0 {
-			out = standby
-		}
-		groups := append(response.Groups, group{Buckets: response.Buckets})
-		for _, g := range groups {
-			for _, b := range g.Buckets {
-				if b.Disabled || b.RemainingFraction == nil || b.BucketID == "" {
-					continue
-				}
-				addAntigravityQuota(out, b.BucketID, g.DisplayName, b.DisplayName,
-					b.Window, b.ResetTime, *b.RemainingFraction)
+	hosts := []string{"daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com"}
+	hostQuotas := make([]quotas, len(hosts))
+	var wg sync.WaitGroup
+	for i, host := range hosts {
+		hostQuotas[i] = quotas{}
+		wg.Add(1)
+		go func(idx int, h string) {
+			defer wg.Done()
+			var response struct {
+				Groups  []group
+				Buckets []bucket
 			}
-		}
+			if api("POST", "https://"+h+"/v1internal:retrieveUserQuotaSummary", accessToken, "application/json", "antigravity/hub/2.26.0 (aidev_client; os_type=win32; arch=x64; cl=963137146)", bytes.NewReader(payload), &response) != nil {
+				return
+			}
+			groups := append(response.Groups, group{Buckets: response.Buckets})
+			for _, g := range groups {
+				for _, b := range g.Buckets {
+					if b.Disabled || b.RemainingFraction == nil || b.BucketID == "" {
+						continue
+					}
+					addAntigravityQuota(hostQuotas[idx], b.BucketID, g.DisplayName, b.DisplayName,
+						b.Window, b.ResetTime, *b.RemainingFraction)
+				}
+			}
+		}(i, host)
 	}
-	result = mergeAntigravityHosts(primary, standby)
+	wg.Wait()
+	result := mergeAntigravityHosts(hostQuotas[0], hostQuotas[1])
 	if len(result) == 0 {
 		return nil, errors.New("Antigravity limits unavailable")
 	}
