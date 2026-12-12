@@ -215,6 +215,7 @@ class Panel:
         self.tray.deepseek.position()
         self.fade(1.0, 0.22)
         if self.interactive:
+            action("dashboard-open")
             if self.window.winfo_ismapped():
                 self.refresh.focus_force()
             self.tray.watch_outside_click()
@@ -241,9 +242,12 @@ class Panel:
             self.withdraw()
 
     def withdraw(self):
+        was_visible = self.window.state() == "normal"
         self.window.withdraw()
         self.window.attributes("-alpha", 1.0)
         self.closing = False
+        if self.interactive and was_visible:
+            action("dashboard-close")
         self.tray.deepseek.position()
 
     def cancel_fade(self):
