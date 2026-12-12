@@ -90,12 +90,18 @@ func (d painter) label(s string, x, y, ww, hh, size, weight int, c color, align 
 	d.text(s, x, y, ww, hh, size, weight, "Segoe UI Variable Text", c, align)
 }
 func (d painter) line(x, y, ww, hh int, c color) { d.fill(x, y, ww, hh, c) }
-func (d painter) meter(q quota, ok bool, x, y, ww, hh int, c, bg, mark color, now time.Time) {
+func (d painter) plainMeter(q quota, ok bool, x, y, ww, hh int, c, bg color) {
 	d.fill(x, y, ww, hh, bg)
 	if !ok {
 		return
 	}
 	d.fill(x, y, int(math.Round(float64(ww)*limit(q.Left)/100)), hh, c)
+}
+func (d painter) meter(q quota, ok bool, x, y, ww, hh int, c, bg, mark color, now time.Time) {
+	d.plainMeter(q, ok, x, y, ww, hh, c, bg)
+	if !ok {
+		return
+	}
 	if budget, yes := q.allowance(now); yes {
 		at := x + int(math.Round(float64(ww-1)*budget.afterToday/100))
 		d.fill(at-1, y-2, 4, hh+4, bg)
@@ -1142,12 +1148,12 @@ func paintOthers(d painter, now time.Time) {
 				}
 				d.label(clock, 14, midY-10, 56, 20, 11, clockWeight, clockColor, 0)
 				d.label(row.name, 76, midY-10, 144, 20, 11, 400, ink, 0)
-				d.meter(q, ok, 224, midY-3, 86, 6, muted, track, ink, now)
+				d.plainMeter(q, ok, 224, midY-3, 86, 6, muted, track)
 				d.label(percent(q, ok), width-56, midY-10, 42, 20, 12, 650, ink, 2)
 			} else {
 				d.label(clock, 14, midY-9, 56, 18, 10, 400, dim, 0)
 				d.label(row.name, 76, midY-9, 144, 18, 10, 400, muted, 0)
-				d.meter(q, ok, 224, midY-2, 86, 4, dim, track, muted, now)
+				d.plainMeter(q, ok, 224, midY-2, 86, 4, dim, track)
 				d.label(percent(q, ok), width-56, midY-9, 42, 18, 10, 400, muted, 2)
 			}
 			y += rowH
@@ -1193,7 +1199,7 @@ func paintHover(d painter, now time.Time) {
 	}
 	d.line(12, 118, hoverWidth-24, 1, rule)
 
-	// 2. Short windows & secondary limits (y = 126..270).
+	// 2. Short 5h windows (y = 128..268).
 	type hoverShort struct {
 		label    string
 		key      string
@@ -1203,13 +1209,12 @@ func paintHover(d painter, now time.Time) {
 		{"Codex · 5h", "Codex/5h", 0},
 		{"OpenCode · 5h", "OpenCode Go/5h", 1},
 		{"Gemini · 5h", "Antigravity/Gemini/5h", 2},
-		{"OpenCode · Wk", "OpenCode Go/Weekly", 1},
 	}
-	y := 126
-	d.label("SHORT WINDOWS", 12, y, 140, 12, 8, 700, dim, 0)
+	y := 128
+	d.label("5H WINDOWS", 12, y, 140, 12, 8, 700, dim, 0)
 	d.label("RESETS", 126, y, 52, 12, 8, 700, dim, 2)
-	y += 16
-	const sRowH = 32
+	y += 18
+	const sRowH = 40
 	for _, r := range shortRows {
 		q, ok := data[r.key]
 		d.line(12, y, hoverWidth-24, 1, track)
@@ -1225,7 +1230,7 @@ func paintHover(d painter, now time.Time) {
 			}
 		}
 		d.label(resetTxt, 126, midY-7, 52, 14, 9, 400, dim, 2)
-		d.meter(q, ok, 184, midY-2, 72, 5, muted, track, ink, now)
+		d.plainMeter(q, ok, 184, midY-2, 72, 5, muted, track)
 		d.label(percent(q, ok), 260, midY-8, 34, 16, 10, 650, ink, 2)
 		y += sRowH
 	}
