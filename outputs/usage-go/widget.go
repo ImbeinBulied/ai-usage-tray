@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"time"
 )
@@ -144,6 +145,55 @@ func pacePresentation(left float64, budget dailyAllowance) (string, color) {
 	}
 }
 
+// paintPriorityMatrix renders the three long-window quotas as an aligned
+// comparison grid: read across a row to compare providers instead of reading
+// three separate cards.
+func paintPriorityMatrix(d painter, now time.Time) {
+	const labelX, colW = 14, 86
+	colX := []int{84, 174, 264}
+
+	d.label("Window", labelX, 49, 66, 16, 10, 700, muted, 0)
+	for i, c := range columns {
+		d.label(c.Name, colX[i], 45, colW, 17, 11, 700, ink, 0)
+		d.label(c.Period, colX[i], 59, colW, 14, 9, 400, muted, 0)
+	}
+	d.line(labelX, 72, width-28, 1, rule)
+
+	for _, row := range []struct {
+		name string
+		y    int
+	}{
+		{"Remaining", 79},
+		{"Left today", 109},
+		{"Pace", 137},
+		{"Resets", 165},
+	} {
+		d.label(row.name, labelX, row.y, 66, 16, 10, 700, muted, 0)
+	}
+
+	for i, c := range columns {
+		x := colX[i]
+		q, ok := data[c.Key]
+		pc := ink
+		paceText, leftText := "—", "—"
+		if budget, yes := q.allowance(now); yes {
+			paceText, pc = pacePresentation(q.Left, budget)
+			leftText = fmt.Sprintf("%.1f%%", max(0, q.Left-budget.afterToday))
+		}
+		d.label(percent(q, ok), x, 76, colW, 20, 16, 600, ink, 0)
+		d.meter(q, ok, x, 96, 80, 5, pc, track, ink, now)
+		d.label(leftText, x, 106, colW, 20, 15, 500, ink, 0)
+		d.label(paceText, x, 134, colW, 18, 11, 650, pc, 0)
+		if !q.Reset.IsZero() {
+			r := q.Reset.Local()
+			d.label(r.Format("Jan 2"), x, 162, colW, 16, 11, 600, ink, 0)
+			d.label(r.Format("3:04 PM"), x, 176, colW, 14, 9, 400, muted, 0)
+		} else {
+			d.label("—", x, 162, colW, 16, 11, 400, muted, 0)
+		}
+	}
+}
+
 func t3SnapshotLabel() string {
 	var oldest time.Time
 	for _, q := range data {
@@ -172,42 +222,7 @@ func paintDashboard(d painter, now time.Time, drawButtons bool) {
 
 	d.label(statusDeep(), 152, 10, width-165, 24, 11, 600, deepSeekInk(), 2)
 	d.line(13, 39, width-26, 2, ink)
-	for i, c := range columns {
-		x := 14 + (width-25)/3*i
-		if i > 0 {
-			d.line(x-6, 48, 1, 166, rule)
-		}
-		d.label(c.Name, x, 48, 105, 17, 13, 700, muted, 0)
-		d.label(c.Period, x, 65, 105, 15, 11, 400, muted, 0)
-		q, ok := data[c.Key]
-		paceText := ""
-		pc := ink
-		if budget, yes := q.allowance(now); yes {
-			paceText, pc = pacePresentation(q.Left, budget)
-			leftLabel := "left today"
-			if !q.CheckedAt.IsZero() {
-				leftLabel = "at check"
-			}
-			d.label(leftLabel, x+58, 153, 47, 19, 10, 400, muted, 0)
-			d.label(fmt.Sprintf("%.1f%%", max(0, q.Left-budget.afterToday)), x, 150, 58, 22, 18, 700, ink, 0)
-			d.label(fmt.Sprintf("Daily %.1f%%", budget.perDay), x, 200, 105, 15, 10, 400, muted, 0)
-		}
-		number := "—"
-		if ok {
-			number = fmt.Sprintf("%.0f", q.Left)
-		}
-		d.text(number, x, 80, 79, 42, 30, 400, "Cambria", pc, 0)
-		if ok {
-			d.percentSign(number, x, 80, pc)
-		}
-		d.meter(q, ok, x, 123, 107, 10, pc, track, ink, now)
-		d.label(paceText, x, 135, 105, 16, 12, 650, pc, 0)
-		if !q.Reset.IsZero() {
-			r := q.Reset.Local()
-			d.label("Resets "+r.Format("Jan 2"), x, 171, 105, 14, 10, 400, muted, 0)
-			d.label(r.Format("3:04 PM"), x, 185, 105, 14, 11, 500, muted, 0)
-		}
-	}
+	paintPriorityMatrix(d, now)
 	d.line(13, 222, width-26, 1, rule)
 	paintOthers(d, now)
 	d.line(13, actionY-7, width-26, 2, ink)
@@ -401,49 +416,79 @@ func healthNext(value, now time.Time) string {
 	return value.Local().Format("Jan 2 15:04")
 }
 func paintOthers(d painter, now time.Time) {
-	y := 232
-	for i, grp := range otherGroups {
-		if i > 0 {
-			d.line(14, y, width-29, 1, rule)
-			y += 9
-		}
-		d.label(grp.Name, 14, y, 305, 17, 12, 700, muted, 0)
-		y += 19
+	type otherRow struct {
+		name  string
+		key   string
+		reset time.Time
+	}
+	var rows []otherRow
+	for _, grp := range otherGroups {
 		for _, period := range grp.Periods {
 			key := grp.Prefix + period
-			q, ok := data[key]
-			short := strings.HasSuffix(period, "5h")
-			barC := ink
-			if !short {
-				if budget, yes := q.allowance(now); yes {
-					_, barC = pacePresentation(q.Left, budget)
-				}
-			}
 			name := strings.ReplaceAll(period, "/", " · ")
-			barX := 153
-			d.label(name, 14, y, barX-19, 20, 12, 400, ink, 0)
-			barWidth := width - 76 - barX
-			d.meter(q, ok, barX, y+6, barWidth, 8, barC, track, ink, now)
-			d.label(percent(q, ok), width-69, y, 54, 20, 12, 650, ink, 2)
-			sub := y + 19
-			if short {
-				if !q.Reset.IsZero() {
-					d.label("Resets "+q.Reset.Local().Format("3:04 PM"), width-174, sub, 160, 14, 11, 500, muted, 2)
-				}
-				y += 35
-				continue
+			if strings.HasPrefix(period, "Gemini/") {
+				name = "Antigravity · Gemini " + strings.TrimPrefix(period, "Gemini/")
 			}
-			if ok {
-				if budget, yes := q.allowance(now); yes {
-					text, pc := pacePresentation(q.Left, budget)
-					d.label(text, 14, sub, 150, 14, 11, 700, pc, 0)
-				}
-				if !q.Reset.IsZero() {
-					d.label(q.Reset.Local().Format("Jan 2 3:04 PM"), width-174, sub, 160, 14, 11, 500, muted, 2)
-				}
-			}
-			y += 35
+			rows = append(rows, otherRow{name: name, key: key, reset: data[key].Reset})
 		}
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		ri, rj := rows[i].reset, rows[j].reset
+		if ri.IsZero() != rj.IsZero() {
+			return !ri.IsZero()
+		}
+		if ri.IsZero() {
+			return false
+		}
+		return ri.Before(rj)
+	})
+
+	resetsToday := func(t time.Time) bool {
+		if t.IsZero() {
+			return false
+		}
+		r, n := t.Local(), now.Local()
+		return r.Year() == n.Year() && r.YearDay() == n.YearDay()
+	}
+	var soon, later []otherRow
+	for _, row := range rows {
+		if resetsToday(row.reset) {
+			soon = append(soon, row)
+		} else {
+			later = append(later, row)
+		}
+	}
+
+	y := 232
+	drawRows := func(label string, bucket []otherRow, clockTime bool) {
+		if len(bucket) == 0 {
+			return
+		}
+		d.label(label, 14, y, 280, 16, 10, 700, muted, 0)
+		y += 18
+		for _, row := range bucket {
+			q, ok := data[row.key]
+			clock := "—"
+			if !row.reset.IsZero() {
+				if clockTime {
+					clock = row.reset.Local().Format("3:04 PM")
+				} else {
+					clock = row.reset.Local().Format("Jan 2")
+				}
+			}
+			d.label(clock, 14, y+4, 75, 20, 10, 600, ink, 0)
+			d.label(row.name, 95, y+4, 120, 20, 10, 400, muted, 0)
+			d.meter(q, ok, 220, y+11, 93, 7, ink, track, ink, now)
+			d.label(percent(q, ok), width-52, y+4, 38, 20, 11, 650, ink, 2)
+			y += 30
+		}
+	}
+	drawRows("Next resets today", soon, true)
+	if len(later) > 0 {
+		if len(soon) > 0 {
+			y += 10
+		}
+		drawRows("Later", later, false)
 	}
 }
 func paintHover(d painter, now time.Time) {
