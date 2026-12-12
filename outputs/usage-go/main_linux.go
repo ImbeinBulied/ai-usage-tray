@@ -223,6 +223,15 @@ func runTray() {
 		}
 		startRefresh(true)
 
+		var tpsPoll <-chan time.Time
+		syncTPSPoll := func() {
+			if dashboardTPS {
+				tpsPoll = time.After(4 * time.Second)
+			} else {
+				tpsPoll = nil
+			}
+		}
+
 		for {
 			select {
 			case <-quit.ClickedCh:
@@ -237,6 +246,7 @@ func runTray() {
 				dashboardHealth = false
 				dashboardTokens = true
 				dashboardTPS = false
+				syncTPSPoll()
 				widget.update("", time.Now())
 			case <-compact.ClickedCh:
 				widget.update("compact", time.Now())
@@ -244,6 +254,7 @@ func runTray() {
 				dashboardHealth = true
 				dashboardTokens = false
 				dashboardTPS = false
+				syncTPSPoll()
 				widget.update("", time.Now())
 			case <-widgetDone:
 				widget = nil
@@ -262,11 +273,13 @@ func runTray() {
 						dashboardTokens = false
 						dashboardTPS = false
 					}
+					syncTPSPoll()
 					widget.update("", time.Now())
 				case "show-health":
 					dashboardHealth = true
 					dashboardTokens = false
 					dashboardTPS = false
+					syncTPSPoll()
 					widget.update("", time.Now())
 				case "tokens":
 					dashboardTokens = !dashboardTokens
@@ -274,11 +287,13 @@ func runTray() {
 						dashboardHealth = false
 						dashboardTPS = false
 					}
+					syncTPSPoll()
 					widget.update("", time.Now())
 				case "show-tokens":
 					dashboardTokens = true
 					dashboardHealth = false
 					dashboardTPS = false
+					syncTPSPoll()
 					widget.update("", time.Now())
 				case "tps":
 					dashboardTPS = !dashboardTPS
@@ -287,12 +302,14 @@ func runTray() {
 						dashboardTokens = false
 						loadLiveTPS(time.Now())
 					}
+					syncTPSPoll()
 					widget.update("", time.Now())
 				case "show-tps":
 					dashboardTPS = true
 					dashboardHealth = false
 					dashboardTokens = false
 					loadLiveTPS(time.Now())
+					syncTPSPoll()
 					widget.update("", time.Now())
 				case "quit":
 					widget.input.Close()
@@ -332,6 +349,15 @@ func runTray() {
 			case <-poll:
 				poll = nil
 				startRefresh(false)
+			case <-tpsPoll:
+				if dashboardTPS {
+					now := time.Now()
+					loadLiveTPS(now)
+					widget.update("", now)
+					tpsPoll = time.After(4 * time.Second)
+				} else {
+					tpsPoll = nil
+				}
 			case <-clock.C:
 				now := time.Now()
 				clock.Reset(updateDeepSeek(now))

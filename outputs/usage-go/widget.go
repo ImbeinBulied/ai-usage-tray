@@ -839,7 +839,7 @@ func paintTPSPanel(d painter, now time.Time, drawButtons bool) {
 	d.text("Model speed", 14, 9, 200, 25, 20, 700, "Cambria", ink, 0)
 	subtitle := "Live tok/s · rolling 20 turns · OpenCode / Codex / T3"
 	if liveTPS.Available && !liveTPS.UpdatedAt.IsZero() {
-		subtitle = "Live tok/s · rolling 20 turns · scan " + liveTPS.UpdatedAt.Local().Format("15:04")
+		subtitle = "Live tok/s · 4s auto · scan " + liveTPS.UpdatedAt.Local().Format("15:04:05")
 	}
 	d.label(subtitle, 14, 33, width-28, 14, 9, 400, dim, 0)
 	d.line(14, 50, width-28, 2, ink)
