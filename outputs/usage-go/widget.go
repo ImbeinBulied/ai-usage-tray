@@ -24,6 +24,7 @@ const (
 var (
 	dashboardHealth bool
 	dashboardTokens bool
+	dashboardTPS    bool
 )
 
 // Provider accents for the priority matrix and tokens panel.
@@ -324,6 +325,10 @@ func paintDashboard(d painter, now time.Time, drawButtons bool) {
 	}
 	if dashboardTokens {
 		paintTokensPanel(d, now, drawButtons)
+		return
+	}
+	if dashboardTPS {
+		paintTPSPanel(d, now, drawButtons)
 		return
 	}
 	d.fill(0, 0, width, height, rule)
@@ -810,6 +815,160 @@ func tokenModelCount() int {
 	return total
 }
 
+func formatTPSValue(v float64) string {
+	if v <= 0 {
+		return "—"
+	}
+	if v >= 100 {
+		return fmt.Sprintf("%.0f", math.Round(v))
+	}
+	return fmt.Sprintf("%.1f", v)
+}
+
+func formatTPSRow(v float64) string {
+	if v <= 0 {
+		return "—"
+	}
+	return fmt.Sprintf("%.1f", v)
+}
+
+func paintTPSPanel(d painter, now time.Time, drawButtons bool) {
+	d.fill(0, 0, width, height, rule)
+	d.fill(1, 1, width-2, height-2, paper)
+	dim := dimColor()
+	d.text("Model speed", 14, 9, 200, 25, 20, 700, "Cambria", ink, 0)
+	subtitle := "Live tok/s · rolling 20 turns · OpenCode / Codex / T3"
+	if liveTPS.Available && !liveTPS.UpdatedAt.IsZero() {
+		subtitle = "Live tok/s · rolling 20 turns · scan " + liveTPS.UpdatedAt.Local().Format("15:04")
+	}
+	d.label(subtitle, 14, 33, width-28, 14, 9, 400, dim, 0)
+	d.line(14, 50, width-28, 2, ink)
+
+	if !liveTPS.Available || len(liveTPS.Models) == 0 {
+		d.fill(1, 52, width-2, 75, heroBandColor())
+		d.label("LIVE SPEED", 14, 60, width-28, 14, 9, 700, dim, 0)
+		d.label("No recent turn speed samples found.", 14, 78, width-28, 20, 12, 650, ink, 0)
+		d.label("Run a prompt in OpenCode, Codex, or T3 and refresh.", 14, 100, width-28, 18, 10, 400, muted, 0)
+		d.line(14, 127, width-28, 1, rule)
+	} else {
+		// 1. Elevated 3-column Hero KPI band (Last active / Median / Fastest).
+		d.fill(1, 52, width-2, 72, heroBandColor())
+		d.line(133, 60, 1, 54, track)
+		d.line(245, 60, 1, 54, track)
+
+		active := liveTPS.Models[0]
+		activeColor := tokenProviderColor(active.Provider)
+		d.label("LAST ACTIVE", 14, 58, 114, 12, 8, 700, dim, 0)
+		d.text(formatTPSRow(active.LastTPS)+" t/s", 14, 72, 114, 28, 21, 400, "Cambria", activeColor, 0)
+		d.label(active.Model, 14, 104, 114, 13, 9, 400, dim, 0)
+
+		d.label("MEDIAN", 140, 58, 100, 12, 8, 700, dim, 0)
+		d.text(formatTPSRow(active.MedianTPS)+" t/s", 140, 72, 100, 28, 21, 400, "Cambria", ink, 0)
+		d.label(fmt.Sprintf("%d turns · %s", active.Samples, active.Kind), 140, 104, 100, 13, 9, 400, dim, 0)
+
+		d.label("FASTEST", 252, 58, 104, 12, 8, 700, dim, 0)
+		if liveTPS.Fastest != nil {
+			fast := liveTPS.Fastest
+			d.text(formatTPSValue(fast.LastTPS)+" t/s", 252, 72, 104, 28, 21, 400, "Cambria", tokenProviderColor(fast.Provider), 0)
+			d.label(fast.Model, 252, 104, 104, 13, 9, 400, dim, 0)
+		} else {
+			d.text("—", 252, 72, 104, 28, 21, 400, "Cambria", dim, 0)
+		}
+		d.line(14, 124, width-28, 1, rule)
+
+		// 2. Provider medians 3-column strip.
+		y := 132
+		d.label("PROVIDER MEDIAN", 14, y, 160, 14, 9, 700, dim, 0)
+		d.label("RECENT TURNS", width-134, y, 120, 14, 9, 700, dim, 2)
+		y += 17
+
+		var maxProvTPS float64
+		for _, p := range liveTPS.Providers {
+			if p.MedianTPS > maxProvTPS {
+				maxProvTPS = p.MedianTPS
+			}
+		}
+		const pColW = 108
+		pColX := []int{14, 131, 248}
+		for i, p := range liveTPS.Providers {
+			if i >= len(pColX) {
+				break
+			}
+			px := pColX[i]
+			accent := tokenProviderColor(p.Provider)
+			nameC, valC := muted, ink
+			valStr := "—"
+			if p.MedianTPS > 0 {
+				valStr = formatTPSRow(p.MedianTPS) + " t/s"
+			} else {
+				nameC, valC = dim, dim
+			}
+			d.fill(px, y+4, 5, 5, accent)
+			d.label(tokenProviderName(p.Provider), px+9, y, pColW-10, 14, 10, 650, nameC, 0)
+			d.label(valStr, px, y+16, pColW, 18, 13, 700, valC, 0)
+			d.fill(px, y+36, pColW, 4, track)
+			if maxProvTPS > 0 && p.MedianTPS > 0 {
+				d.fill(px, y+36, max(2, int(math.Round(float64(pColW)*p.MedianTPS/maxProvTPS))), 4, accent)
+			}
+		}
+		y += 47
+		d.line(14, y, width-28, 1, rule)
+		y += 8
+
+		// 3. Recent models list (sorted by recency).
+		d.label("RECENT MODELS", 14, y, 160, 14, 9, 700, dim, 0)
+		d.label("LAST", 272, y, 42, 14, 9, 700, dim, 2)
+		d.label("MED", 316, y, 40, 14, 9, 700, dim, 2)
+		y += 17
+
+		var maxModelTPS float64
+		for _, m := range liveTPS.Models {
+			if m.LastTPS > maxModelTPS {
+				maxModelTPS = m.LastTPS
+			}
+		}
+
+		availH := actionY - 12 - y
+		rowH := 36
+		maxVisible := max(1, availH/rowH)
+		if len(liveTPS.Models) > maxVisible {
+			maxVisible = max(1, (availH-16)/rowH)
+		}
+		shown := min(len(liveTPS.Models), maxVisible)
+		for i := 0; i < shown; i++ {
+			m := liveTPS.Models[i]
+			accent := tokenProviderColor(m.Provider)
+			d.line(14, y, width-28, 1, track)
+			d.fill(14, y+9, 4, 4, accent)
+			d.label(m.Model, 24, y+4, 182, 15, 10, 500, ink, 0)
+			meta := fmt.Sprintf("%s · %d samples", m.Kind, m.Samples)
+			if m.MedianTTFT >= 0 {
+				meta = fmt.Sprintf("%s · %.1fs TTFT", m.Kind, m.MedianTTFT)
+			}
+			d.label(meta, 24, y+19, 182, 13, 8, 400, dim, 0)
+
+			const mbX, mbW, mbH = 212, 56, 4
+			midY := y + rowH/2
+			d.fill(mbX, midY-2, mbW, mbH, track)
+			if maxModelTPS > 0 && m.LastTPS > 0 {
+				fillW := max(2, int(math.Round(float64(mbW)*m.LastTPS/maxModelTPS)))
+				d.fill(mbX, midY-2, fillW, mbH, accent)
+			}
+			d.label(formatTPSRow(m.LastTPS), 272, midY-8, 42, 16, 11, 700, ink, 2)
+			d.label(formatTPSRow(m.MedianTPS), 316, midY-8, 40, 16, 10, 400, muted, 2)
+			y += rowH
+		}
+		if extra := len(liveTPS.Models) - shown; extra > 0 {
+			d.label(fmt.Sprintf("+%d more models", extra), 14, y+3, width-28, 14, 9, 400, dim, 0)
+		}
+	}
+
+	d.line(14, actionY-7, width-28, 2, ink)
+	footer := fmt.Sprintf("%d models", len(liveTPS.Models))
+	d.label(footer, 14, actionY-1, 82, 21, 10, 400, muted, 0)
+	paintDashboardButtons(d, drawButtons)
+}
+
 func paintDashboardButtons(d painter, drawButtons bool) {
 	if !drawButtons {
 		return
@@ -818,17 +977,22 @@ func paintDashboardButtons(d painter, drawButtons bool) {
 	if dashboardTokens {
 		tokens = "Usage"
 	}
+	tps := "TPS"
+	if dashboardTPS {
+		tps = "Usage"
+	}
 	health := "Health"
 	if dashboardHealth {
 		health = "Usage"
 	}
-	d.button(tokens, 100, actionY, 54, 20, false)
-	d.button(health, 157, actionY, 64, 20, false)
+	d.button(tokens, 100, actionY, 52, 20, false)
+	d.button(tps, 156, actionY, 44, 20, false)
+	d.button(health, 204, actionY, 54, 20, false)
 	refresh := "Refresh"
 	if refreshing {
 		refresh = "Refreshing…"
 	}
-	d.button(refresh, width-143, actionY, 130, 20, true)
+	d.button(refresh, 262, actionY, 94, 20, true)
 }
 
 func healthTime(value time.Time) string {

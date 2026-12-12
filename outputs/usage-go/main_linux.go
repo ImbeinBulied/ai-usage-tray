@@ -49,6 +49,7 @@ func main() {
 	loadProviderHealth()
 	loadPacePlans()
 	loadMonthlyTokens(time.Now())
+	loadLiveTPS(time.Now())
 	loadUsageCache(data, time.Now())
 	systray.SetTitle(trayTitle)
 	systray.Run(runTray, nil)
@@ -235,12 +236,14 @@ func runTray() {
 			case <-tokens.ClickedCh:
 				dashboardHealth = false
 				dashboardTokens = true
+				dashboardTPS = false
 				widget.update("", time.Now())
 			case <-compact.ClickedCh:
 				widget.update("compact", time.Now())
 			case <-health.ClickedCh:
 				dashboardHealth = true
 				dashboardTokens = false
+				dashboardTPS = false
 				widget.update("", time.Now())
 			case <-widgetDone:
 				widget = nil
@@ -257,21 +260,39 @@ func runTray() {
 					dashboardHealth = !dashboardHealth
 					if dashboardHealth {
 						dashboardTokens = false
+						dashboardTPS = false
 					}
 					widget.update("", time.Now())
 				case "show-health":
 					dashboardHealth = true
 					dashboardTokens = false
+					dashboardTPS = false
 					widget.update("", time.Now())
 				case "tokens":
 					dashboardTokens = !dashboardTokens
 					if dashboardTokens {
 						dashboardHealth = false
+						dashboardTPS = false
 					}
 					widget.update("", time.Now())
 				case "show-tokens":
 					dashboardTokens = true
 					dashboardHealth = false
+					dashboardTPS = false
+					widget.update("", time.Now())
+				case "tps":
+					dashboardTPS = !dashboardTPS
+					if dashboardTPS {
+						dashboardHealth = false
+						dashboardTokens = false
+						loadLiveTPS(time.Now())
+					}
+					widget.update("", time.Now())
+				case "show-tps":
+					dashboardTPS = true
+					dashboardHealth = false
+					dashboardTokens = false
+					loadLiveTPS(time.Now())
 					widget.update("", time.Now())
 				case "quit":
 					widget.input.Close()
@@ -330,6 +351,7 @@ func runTray() {
 				setProviderNextAttempt(checking, next)
 				applyUsage(data, result, now)
 				loadMonthlyTokens(now)
+				loadLiveTPS(now)
 				drawUsage(now)
 				refresh.Enable()
 				status = providerHealthSummary(now)
