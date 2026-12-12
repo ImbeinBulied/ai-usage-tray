@@ -538,7 +538,7 @@ func paintOthers(d painter, now time.Time) {
 		if len(bucket) == 0 {
 			return
 		}
-		d.label(label, 14, y, width-28, 16, 10, 700, muted, 0)
+		d.label(label, 14, y, width-28, 16, 11, 700, muted, 0)
 		y += 20
 		for _, row := range bucket {
 			d.line(14, y, width-28, 1, track)
@@ -554,10 +554,10 @@ func paintOthers(d painter, now time.Time) {
 				}
 			}
 			midY := y + rowH/2
-			d.label(clock, 14, midY-10, 54, 20, 10, clockWeight, clockColor, 0)
-			d.label(row.name, 74, midY-10, 136, 20, 10, 400, ink, 0)
-			d.meter(q, ok, 216, midY-3, 96, 6, muted, track, ink, now)
-			d.label(percent(q, ok), width-54, midY-10, 40, 20, 11, 650, ink, 2)
+			d.label(clock, 14, midY-10, 56, 20, 11, clockWeight, clockColor, 0)
+			d.label(row.name, 76, midY-10, 144, 20, 11, 400, ink, 0)
+			d.meter(q, ok, 224, midY-3, 86, 6, muted, track, ink, now)
+			d.label(percent(q, ok), width-56, midY-10, 42, 20, 12, 650, ink, 2)
 			y += rowH
 		}
 	}
