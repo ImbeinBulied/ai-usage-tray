@@ -26,25 +26,26 @@ var (
 	dashboardTokens bool
 )
 
-// Provider accents for the priority matrix. They stay subdued in light themes.
+// Provider accents for the priority matrix and tokens panel.
+// Desaturated, calm editorial tones so data stays legible without visual glare.
 func providerColor(i int) color {
 	if darkTheme {
 		switch i {
 		case 0:
-			return rgb(143, 184, 221)
+			return rgb(122, 148, 172)
 		case 1:
-			return rgb(143, 208, 168)
+			return rgb(124, 158, 136)
 		default:
-			return rgb(201, 169, 232)
+			return rgb(154, 136, 172)
 		}
 	}
 	switch i {
 	case 0:
-		return rgb(39, 84, 137)
+		return rgb(52, 86, 120)
 	case 1:
-		return rgb(39, 101, 59)
+		return rgb(54, 96, 68)
 	default:
-		return rgb(94, 54, 130)
+		return rgb(94, 68, 118)
 	}
 }
 
@@ -68,17 +69,17 @@ func paceBadgeColors(left float64, budget dailyAllowance) (string, color, color)
 	switch {
 	case excess > 1e-9:
 		if darkTheme {
-			return text, rgb(224, 145, 130), rgb(62, 46, 44)
+			return text, rgb(198, 144, 134), rgb(52, 41, 40)
 		}
 		return text, fg, rgb(242, 224, 214)
 	case carryover > 1e-9:
 		if darkTheme {
-			return text, fg, rgb(43, 55, 46)
+			return text, rgb(138, 174, 144), rgb(39, 48, 42)
 		}
 		return text, fg, rgb(225, 237, 224)
 	default:
 		if darkTheme {
-			return text, fg, rgb(44, 53, 62)
+			return text, rgb(138, 168, 196), rgb(39, 46, 53)
 		}
 		return text, fg, rgb(224, 233, 240)
 	}
@@ -508,7 +509,7 @@ func paintTokensPanel(d painter, now time.Time, drawButtons bool) {
 		if inputTotal > 0 {
 			cachePct = fmt.Sprintf("%.0f%%", math.Round(float64(t.CachedInputTokens)*100/float64(inputTotal)))
 			cacheSub = compactTokenCount(t.CachedInputTokens) + " cached"
-			cacheColor = under
+			cacheColor = providerColor(1)
 		}
 		d.label("CACHE HIT", kpiX[1], 58, kpiW[1], 13, 8, 700, dim, 0)
 		d.text(cachePct, kpiX[1], 73, kpiW[1], 28, 22, 400, "Cambria", cacheColor, 0)
@@ -632,7 +633,7 @@ func paintTokensPanel(d painter, now time.Time, drawButtons bool) {
 					share = fmt.Sprintf("%.0f%%", math.Round(pct))
 				}
 			}
-			nameC, valC := ink, accent
+			nameC, valC := muted, ink
 			if p.Tokens == 0 {
 				nameC, valC = dim, dim
 			}
