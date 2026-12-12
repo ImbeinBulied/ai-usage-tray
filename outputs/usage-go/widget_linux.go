@@ -16,11 +16,11 @@ import (
 var widgetScript string
 
 var (
-	paper = rgb(32, 34, 35)
+	paper = rgb(20, 22, 23)
 	ink   = rgb(223, 225, 222)
 	muted = rgb(182, 185, 181)
-	rule  = rgb(80, 84, 82)
-	track = rgb(59, 63, 61)
+	rule  = rgb(62, 66, 65)
+	track = rgb(44, 47, 46)
 	blue  = rgb(158, 199, 243)
 	over  = rgb(198, 161, 147)
 	under = rgb(155, 198, 159)

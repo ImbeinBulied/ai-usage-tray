@@ -60,10 +60,10 @@ func updateTheme() {
 	}
 	darkTheme = next
 	if next {
-		paper, ink, muted = rgb(32, 34, 35), rgb(223, 225, 222), rgb(182, 185, 181)
-		rule, track = rgb(80, 84, 82), rgb(59, 63, 61)
+		paper, ink, muted = rgb(20, 22, 23), rgb(223, 225, 222), rgb(182, 185, 181)
+		rule, track = rgb(62, 66, 65), rgb(44, 47, 46)
 		over, under = rgb(198, 161, 147), rgb(155, 198, 159)
-		panel = rgb(36, 38, 37)
+		panel = rgb(24, 26, 27)
 	} else {
 		paper, ink, muted = rgb(245, 237, 221), rgb(38, 37, 31), rgb(87, 81, 66)
 		rule, track = rgb(185, 173, 149), rgb(222, 210, 186)
