@@ -52,7 +52,7 @@ func providerColor(i int) color {
 
 func heroBandColor() color {
 	if darkTheme {
-		return rgb(39, 42, 43)
+		return rgb(28, 30, 32)
 	}
 	return rgb(237, 229, 211)
 }
@@ -70,17 +70,17 @@ func paceBadgeColors(left float64, budget dailyAllowance) (string, color, color)
 	switch {
 	case excess > 1e-9:
 		if darkTheme {
-			return text, rgb(198, 144, 134), rgb(52, 41, 40)
+			return text, rgb(198, 144, 134), rgb(42, 31, 30)
 		}
 		return text, fg, rgb(242, 224, 214)
 	case carryover > 1e-9:
 		if darkTheme {
-			return text, rgb(138, 174, 144), rgb(39, 48, 42)
+			return text, rgb(138, 174, 144), rgb(29, 39, 32)
 		}
 		return text, fg, rgb(225, 237, 224)
 	default:
 		if darkTheme {
-			return text, rgb(138, 168, 196), rgb(39, 46, 53)
+			return text, rgb(138, 168, 196), rgb(29, 36, 44)
 		}
 		return text, fg, rgb(224, 233, 240)
 	}
@@ -364,22 +364,22 @@ func healthBadgeColors(h providerHealth) (string, color, color) {
 	switch {
 	case h.Checking:
 		if darkTheme {
-			return "Checking…", rgb(138, 168, 196), rgb(39, 46, 53)
+			return "Checking…", rgb(138, 168, 196), rgb(29, 36, 44)
 		}
 		return "Checking…", onPaceColor(), rgb(224, 233, 240)
 	case h.LastError != "":
 		if darkTheme {
-			return "Unavailable", rgb(198, 144, 134), rgb(52, 41, 40)
+			return "Unavailable", rgb(198, 144, 134), rgb(42, 31, 30)
 		}
 		return "Unavailable", over, rgb(242, 224, 214)
 	case h.Source != "":
 		if darkTheme {
-			return h.Source, rgb(138, 174, 144), rgb(39, 48, 42)
+			return h.Source, rgb(138, 174, 144), rgb(29, 39, 32)
 		}
 		return h.Source, under, rgb(225, 237, 224)
 	default:
 		if darkTheme {
-			return "Not checked", dimColor(), rgb(42, 45, 44)
+			return "Not checked", dimColor(), rgb(32, 35, 34)
 		}
 		return "Not checked", dimColor(), rgb(232, 224, 206)
 	}

@@ -12,8 +12,8 @@ from pathlib import Path
 
 
 INK = "#dfe1de"
-PAPER = "#202223"
-RULE = "#505452"
+PAPER = "#141617"
+RULE = "#3e4241"
 
 
 def motion_factor():
