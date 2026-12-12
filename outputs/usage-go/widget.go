@@ -175,14 +175,13 @@ func paintPriorityMatrix(d painter, now time.Time) {
 	colX := []int{84, 174, 264}
 
 	d.label("Window", labelX, 49, 66, 16, 10, 700, muted, 0)
-	d.line(labelX+66, 44, 1, 162, rule)
 	for i, c := range columns {
 		x := colX[i]
 		if i > 0 {
-			d.line(x-4, 44, 1, 162, rule)
+			d.line(x-6, 48, 1, 154, rule)
 		}
-		d.label(c.Name, x, 45, colW, 17, 12, 700, ink, 2)
-		d.label(c.Period, x, 59, colW, 14, 10, 400, muted, 2)
+		d.label(c.Name, x, 45, colW, 17, 11, 700, ink, 0)
+		d.label(c.Period, x, 59, colW, 14, 9, 400, muted, 0)
 	}
 	d.line(labelX, 72, width-28, 1, ink)
 
@@ -212,16 +211,16 @@ func paintPriorityMatrix(d painter, now time.Time) {
 			paceText, pc = pacePresentation(q.Left, budget)
 			leftText = fmt.Sprintf("%.1f%%", max(0, q.Left-budget.afterToday))
 		}
-		d.label(percent(q, ok), x, 75, colW, 24, 20, 700, accent, 2)
-		d.meter(q, ok, x, 99, colW, 7, accent, track, ink, now)
-		d.label(leftText, x, 108, colW, 22, 15, 600, ink, 2)
-		d.label(paceText, x, 136, colW, 20, 11, 650, pc, 2)
+		d.label(percent(q, ok), x, 75, colW, 24, 20, 700, accent, 0)
+		d.meter(q, ok, x, 99, 80, 7, accent, track, ink, now)
+		d.label(leftText, x, 108, colW, 22, 15, 600, ink, 0)
+		d.label(paceText, x, 136, colW, 20, 11, 650, pc, 0)
 		if !q.Reset.IsZero() {
 			r := q.Reset.Local()
-			d.label(r.Format("Jan 2"), x, 161, colW, 18, 11, 600, ink, 2)
-			d.label(r.Format("3:04 PM"), x, 176, colW, 15, 9, 400, muted, 2)
+			d.label(r.Format("Jan 2"), x, 161, colW, 18, 11, 600, ink, 0)
+			d.label(r.Format("3:04 PM"), x, 176, colW, 15, 9, 400, muted, 0)
 		} else {
-			d.label("—", x, 161, colW, 18, 11, 400, muted, 2)
+			d.label("—", x, 161, colW, 18, 11, 400, muted, 0)
 		}
 	}
 }
