@@ -1164,44 +1164,112 @@ func paintOthers(d painter, now time.Time) {
 func paintHover(d painter, now time.Time) {
 	d.fill(0, 0, hoverWidth, hoverHeight, rule)
 	d.fill(1, 1, hoverWidth-2, hoverHeight-2, paper)
-	y := 8
-	for i, grp := range hoverGroups {
-		if i > 0 {
-			d.line(12, y, 282, 1, rule)
-			y += 5
-		}
-		d.text(grp.Name, 12, y, 282, 21, 15, 700, "Cambria", ink, 0)
-		y += 23
-		for _, period := range grp.Periods {
-			key := grp.Prefix + period
-			q, ok := data[key]
-			pc, barH := ink, 8
-			if activeFocus(key) {
-				barH = 10
-				if budget, yes := q.allowance(now); yes {
-					_, pc = pacePresentation(q.Left, budget)
-				}
-			}
-			d.label(period, 12, y, 67, 19, 11, 400, ink, 0)
-			value := percent(q, ok)
-			if ok {
-				value += " left"
-			}
-			d.label(value, 80, y, 67, 19, 11, 400, pc, 0)
-			if !q.Reset.IsZero() {
-				d.label("Resets "+q.Reset.Local().Format("Jan 2 3:04 PM"), 150, y, 144, 19, 10, 400, muted, 2)
-			}
-			d.meter(q, ok, 12, y+20, 282, barH, pc, track, ink, now)
-			y += 31
-		}
-		y += 4
-	}
-	d.line(12, 326, 282, 2, ink)
+	dim := dimColor()
 
-	if snapshot := t3SnapshotLabel(); snapshot != "" {
-		d.label(statusDeep(), 12, 332, 145, 18, 11, 600, deepSeekInk(), 0)
-		d.label(snapshot, 157, 332, 137, 18, 10, 400, muted, 2)
+	// 1. Elevated 3-column priority hero band (y = 1..118).
+	d.fill(1, 1, hoverWidth-2, 117, heroBandColor())
+	const hColW = 88
+	hColX := []int{12, 109, 206} // 206+88 = 294, flush with 12px margins
+	for i, c := range columns {
+		x := hColX[i]
+		accent := providerColor(i)
+		q, ok := data[c.Key]
+
+		d.fill(x, 10, 20, 2, accent)
+		d.label(c.Name, x, 14, hColW, 14, 10, 700, ink, 0)
+		d.label(strings.ToUpper(c.Period), x, 27, hColW, 11, 8, 400, dim, 0)
+		d.text(percent(q, ok), x, 40, hColW, 25, 22, 400, "Cambria", accent, 0)
+		d.meter(q, ok, x, 69, hColW, 6, accent, track, ink, now)
+
+		if budget, yes := q.allowance(now); yes {
+			paceText, paceFg, paceBg := paceBadgeColors(q.Left, budget)
+			d.fill(x, 81, hColW-2, 16, paceBg)
+			d.label(paceText, x+4, 81, hColW-10, 16, 9, 700, paceFg, 0)
+			leftToday := fmt.Sprintf("%.1f%% today", max(0, q.Left-budget.afterToday))
+			d.label(leftToday, x, 100, hColW, 13, 8, 400, dim, 0)
+		} else {
+			d.label("—", x, 82, hColW, 14, 9, 400, dim, 0)
+		}
+	}
+	d.line(12, 118, hoverWidth-24, 1, rule)
+
+	// 2. Short windows & secondary limits (y = 126..270).
+	type hoverShort struct {
+		label    string
+		key      string
+		provider int
+	}
+	shortRows := []hoverShort{
+		{"Codex · 5h", "Codex/5h", 0},
+		{"OpenCode · 5h", "OpenCode Go/5h", 1},
+		{"Gemini · 5h", "Antigravity/Gemini/5h", 2},
+		{"OpenCode · Wk", "OpenCode Go/Weekly", 1},
+	}
+	y := 126
+	d.label("SHORT WINDOWS", 12, y, 140, 12, 8, 700, dim, 0)
+	d.label("RESETS", 126, y, 52, 12, 8, 700, dim, 2)
+	y += 16
+	const sRowH = 32
+	for _, r := range shortRows {
+		q, ok := data[r.key]
+		d.line(12, y, hoverWidth-24, 1, track)
+		midY := y + sRowH/2
+		d.fill(12, midY-2, 4, 4, providerColor(r.provider))
+		d.label(r.label, 20, midY-8, 104, 16, 10, 400, ink, 0)
+		resetTxt := "—"
+		if !q.Reset.IsZero() {
+			if delta := q.Reset.Sub(now); delta >= -time.Minute && delta <= 24*time.Hour {
+				resetTxt = q.Reset.Local().Format("3:04 PM")
+			} else {
+				resetTxt = q.Reset.Local().Format("Jan 2")
+			}
+		}
+		d.label(resetTxt, 126, midY-7, 52, 14, 9, 400, dim, 2)
+		d.meter(q, ok, 184, midY-2, 72, 5, muted, track, ink, now)
+		d.label(percent(q, ok), 260, midY-8, 34, 16, 10, 650, ink, 2)
+		y += sRowH
+	}
+
+	// 3. Compact live speed + cache & monthly tokens strip (y = 278..326).
+	const pulseY = 278
+	const pulseH = 326 - pulseY
+	d.line(12, pulseY, hoverWidth-24, 1, rule)
+	d.fill(1, pulseY+1, hoverWidth-2, pulseH-1, heroBandColor())
+	d.line(206, pulseY+8, 1, pulseH-16, track)
+
+	d.label("LIVE SPEED", 12, pulseY+7, 80, 12, 8, 700, dim, 0)
+	t := monthlyTokens.Totals
+	inputTotal := t.UncachedInputTokens + t.CachedInputTokens + t.CacheCreationTokens
+	if monthlyTokens.Available && inputTotal > 0 {
+		cachePct := fmt.Sprintf("%.0f%% cache", math.Round(float64(t.CachedInputTokens)*100/float64(inputTotal)))
+		d.label(cachePct, 118, pulseY+7, 80, 12, 8, 600, providerColor(1), 2)
+	}
+	if liveTPS.Available && len(liveTPS.Models) > 0 {
+		active := liveTPS.Models[0]
+		d.fill(12, pulseY+29, 4, 4, tokenProviderColor(active.Provider))
+		d.label(active.Model, 20, pulseY+23, 118, 15, 9, 400, muted, 0)
+		d.label(formatTPSRow(active.LastTPS)+" t/s", 140, pulseY+22, 58, 16, 10, 700, ink, 2)
 	} else {
-		d.label(statusDeep(), 12, 332, 282, 18, 11, 600, deepSeekInk(), 0)
+		d.label("No recent turns", 12, pulseY+23, 186, 15, 9, 400, dim, 0)
+	}
+
+	d.label("MONTH", 214, pulseY+7, 80, 12, 8, 700, dim, 0)
+	if monthlyTokens.Available {
+		var total int64
+		for _, p := range monthlyTokens.Providers {
+			total += p.Tokens
+		}
+		d.text(compactTokenCount(total), 214, pulseY+20, 80, 21, 16, 400, "Cambria", ink, 0)
+	} else {
+		d.text("—", 214, pulseY+20, 80, 21, 16, 400, "Cambria", dim, 0)
+	}
+
+	// 4. Footer (y = 326..356).
+	d.line(12, 326, hoverWidth-24, 2, ink)
+	if snapshot := t3SnapshotLabel(); snapshot != "" {
+		d.label(statusDeep(), 12, 332, 145, 18, 10, 600, deepSeekInk(), 0)
+		d.label(snapshot, 157, 332, 137, 18, 9, 400, dim, 2)
+	} else {
+		d.label(statusDeep(), 12, 332, hoverWidth-24, 18, 10, 600, deepSeekInk(), 0)
 	}
 }
