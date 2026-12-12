@@ -56,11 +56,25 @@ type tokenProviderUsage struct {
 	Models   []tokenModelUsage
 }
 
+type tokenDayUsage struct {
+	Day         string
+	Codex       int64
+	OpenCode    int64
+	Antigravity int64
+	Other       int64
+}
+
+func (d tokenDayUsage) total() int64 {
+	return d.Codex + d.OpenCode + d.Antigravity + d.Other
+}
+
 type monthlyTokenUsage struct {
 	Available bool
 	Month     time.Time
 	ReadAt    time.Time
 	Providers []tokenProviderUsage
+	Totals    tokenUsageTotals
+	Days      []tokenDayUsage
 }
 
 var monthlyTokens monthlyTokenUsage
@@ -245,6 +259,8 @@ func aggregateMonthlyTokens(summary tokenUsageSummary, extraCodex map[string]int
 	monthKey := localNow.Format("2006-01")
 	month := time.Date(localNow.Year(), localNow.Month(), 1, 0, 0, 0, 0, location)
 	summaryByProvider := map[string]map[string]int64{}
+	byDay := map[string]*tokenDayUsage{}
+	var totals tokenUsageTotals
 	for _, bucket := range summary.Buckets {
 		if !strings.HasPrefix(bucket.Day, monthKey) || bucket.Provider == "" || bucket.Model == "" {
 			continue
@@ -252,8 +268,30 @@ func aggregateMonthlyTokens(summary tokenUsageSummary, extraCodex map[string]int
 		if summaryByProvider[bucket.Provider] == nil {
 			summaryByProvider[bucket.Provider] = map[string]int64{}
 		}
-		summaryByProvider[bucket.Provider][bucket.Model] += bucket.Totals.total()
+		n := bucket.Totals.total()
+		summaryByProvider[bucket.Provider][bucket.Model] += n
+		totals.UncachedInputTokens += bucket.Totals.UncachedInputTokens
+		totals.CachedInputTokens += bucket.Totals.CachedInputTokens
+		totals.CacheCreationTokens += bucket.Totals.CacheCreationTokens
+		totals.OutputTokens += bucket.Totals.OutputTokens
+		totals.ReasoningTokens += bucket.Totals.ReasoningTokens
+		day := byDay[bucket.Day]
+		if day == nil {
+			day = &tokenDayUsage{Day: bucket.Day}
+			byDay[bucket.Day] = day
+		}
+		switch strings.ToLower(bucket.Provider) {
+		case "codex":
+			day.Codex += n
+		case "opencode":
+			day.OpenCode += n
+		case "antigravity":
+			day.Antigravity += n
+		default:
+			day.Other += n
+		}
 	}
+	todayKey := localNow.Format("2006-01-02")
 	for model, tokens := range extraCodex {
 		if model == "" || tokens <= 0 {
 			continue
@@ -262,7 +300,23 @@ func aggregateMonthlyTokens(summary tokenUsageSummary, extraCodex map[string]int
 			summaryByProvider["codex"] = map[string]int64{}
 		}
 		summaryByProvider["codex"][model] += tokens
+		day := byDay[todayKey]
+		if day == nil {
+			day = &tokenDayUsage{Day: todayKey}
+			byDay[todayKey] = day
+		}
+		day.Codex += tokens
 	}
+
+	days := make([]tokenDayUsage, 0, len(byDay))
+	for _, day := range byDay {
+		if day.total() > 0 {
+			days = append(days, *day)
+		}
+	}
+	sort.Slice(days, func(a, b int) bool {
+		return days[a].Day < days[b].Day
+	})
 
 	providers := []tokenProviderUsage{
 		{Provider: "codex"},
@@ -300,6 +354,8 @@ func aggregateMonthlyTokens(summary tokenUsageSummary, extraCodex map[string]int
 		Month:     month,
 		ReadAt:    summary.ReadAt,
 		Providers: providers,
+		Totals:    totals,
+		Days:      days,
 	}
 }
 

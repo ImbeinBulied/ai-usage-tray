@@ -422,6 +422,41 @@ func tokenProviderColor(provider string) color {
 	}
 }
 
+type rankedModelRow struct {
+	Provider string
+	Model    string
+	Tokens   int64
+}
+
+func rankedTokenModels() []rankedModelRow {
+	rows := make([]rankedModelRow, 0)
+	for _, p := range monthlyTokens.Providers {
+		for _, m := range p.Models {
+			if m.Tokens > 0 {
+				rows = append(rows, rankedModelRow{
+					Provider: p.Provider,
+					Model:    m.Model,
+					Tokens:   m.Tokens,
+				})
+			}
+		}
+	}
+	sort.Slice(rows, func(a, b int) bool {
+		if rows[a].Tokens == rows[b].Tokens {
+			return rows[a].Model < rows[b].Model
+		}
+		return rows[a].Tokens > rows[b].Tokens
+	})
+	return rows
+}
+
+func formatDayShort(day string) string {
+	if t, err := time.Parse("2006-01-02", day); err == nil {
+		return t.Format("Jan 2")
+	}
+	return day
+}
+
 func paintTokensPanel(d painter, now time.Time, drawButtons bool) {
 	d.fill(0, 0, width, height, rule)
 	d.fill(1, 1, width-2, height-2, paper)
@@ -444,126 +479,212 @@ func paintTokensPanel(d painter, now time.Time, drawButtons bool) {
 		d.label("Open T3 usage once to build its local token cache.", 14, 100, width-28, 18, 10, 400, muted, 0)
 		d.line(14, 127, width-28, 1, rule)
 	} else {
-		var totalTokens, maxModelTokens int64
+		var totalTokens int64
 		for _, p := range monthlyTokens.Providers {
 			totalTokens += p.Tokens
-			for _, m := range p.Models {
-				if m.Tokens > maxModelTokens {
-					maxModelTokens = m.Tokens
-				}
-			}
 		}
 
-		// Elevated hero band: grand total + provider share legend + segmented bar.
+		// 1. T3-style 3-column KPI strip inside elevated hero band.
 		bandBg := heroBandColor()
-		d.fill(1, 52, width-2, 81, bandBg)
-		d.label("TOTAL THIS MONTH", 14, 58, 140, 14, 9, 700, dim, 0)
-		d.text(compactTokenCount(totalTokens), 14, 72, 155, 36, 30, 400, "Cambria", ink, 0)
+		d.fill(1, 52, width-2, 72, bandBg)
+		kpiX := []int{14, 134, 248}
+		kpiW := []int{112, 106, 108}
+		d.line(127, 60, 1, 54, track)
+		d.line(241, 60, 1, 54, track)
 
-		// Compact right-hand provider share breakdown inside the hero band.
-		ly := 59
-		for _, p := range monthlyTokens.Providers {
+		d.label("TOTAL", kpiX[0], 58, kpiW[0], 13, 8, 700, dim, 0)
+		d.text(compactTokenCount(totalTokens), kpiX[0], 71, kpiW[0], 30, 25, 400, "Cambria", ink, 0)
+		daySub := fmt.Sprintf("%d models", tokenModelCount())
+		if len(monthlyTokens.Days) > 0 {
+			daySub = fmt.Sprintf("%d active days", len(monthlyTokens.Days))
+		}
+		d.label(daySub, kpiX[0], 104, kpiW[0], 13, 9, 400, dim, 0)
+
+		t := monthlyTokens.Totals
+		inputTotal := t.UncachedInputTokens + t.CachedInputTokens + t.CacheCreationTokens
+		cachePct := "—"
+		cacheSub := "no breakdown"
+		cacheColor := dim
+		if inputTotal > 0 {
+			cachePct = fmt.Sprintf("%.0f%%", math.Round(float64(t.CachedInputTokens)*100/float64(inputTotal)))
+			cacheSub = compactTokenCount(t.CachedInputTokens) + " cached"
+			cacheColor = under
+		}
+		d.label("CACHE HIT", kpiX[1], 58, kpiW[1], 13, 8, 700, dim, 0)
+		d.text(cachePct, kpiX[1], 73, kpiW[1], 28, 22, 400, "Cambria", cacheColor, 0)
+		d.label(cacheSub, kpiX[1], 104, kpiW[1], 13, 9, 400, dim, 0)
+
+		outTotal := t.OutputTokens + t.ReasoningTokens
+		outVal, outSub := "—", "no breakdown"
+		outColor := dim
+		if outTotal > 0 || inputTotal > 0 {
+			outVal = compactTokenCount(outTotal)
+			outSub = compactTokenCount(t.UncachedInputTokens) + " uncached"
+			outColor = ink
+		}
+		d.label("OUTPUT", kpiX[2], 58, kpiW[2], 13, 8, 700, dim, 0)
+		d.text(outVal, kpiX[2], 73, kpiW[2], 28, 22, 400, "Cambria", outColor, 0)
+		d.label(outSub, kpiX[2], 104, kpiW[2], 13, 9, 400, dim, 0)
+		d.line(14, 124, width-28, 1, rule)
+
+		// 2. Daily Activity stacked bar chart (when daily buckets exist).
+		y := 132
+		if len(monthlyTokens.Days) > 0 {
+			d.label("DAILY ACTIVITY", 14, y, 130, 14, 9, 700, dim, 0)
+			var peakDay int64
+			for _, day := range monthlyTokens.Days {
+				if tot := day.total(); tot > peakDay {
+					peakDay = tot
+				}
+			}
+			if peakDay > 0 {
+				d.label("Peak "+compactTokenCount(peakDay), 160, y, 196, 14, 9, 400, dim, 2)
+			}
+			const chartX, chartW, chartH = 14, width - 28, 52
+			chartTop := y + 18
+			chartBottom := chartTop + chartH
+			// Subtle gridlines at top, mid, baseline.
+			d.line(chartX, chartTop, chartW, 1, track)
+			d.line(chartX, chartTop+chartH/2, chartW, 1, track)
+			d.line(chartX, chartBottom, chartW, 1, rule)
+
+			n := len(monthlyTokens.Days)
+			gap := 4
+			if n > 18 {
+				gap = 2
+			}
+			barW := max(4, (chartW-(n-1)*gap)/n)
+			if barW > 22 {
+				barW = 22
+			}
+			totalBarsW := n*barW + (n-1)*gap
+			startX := chartX + (chartW-totalBarsW)/2
+
+			for i, day := range monthlyTokens.Days {
+				tot := day.total()
+				if tot <= 0 || peakDay <= 0 {
+					continue
+				}
+				bx := startX + i*(barW+gap)
+				totalH := max(2, int(math.Round(float64(chartH)*float64(tot)/float64(peakDay))))
+				cy := chartBottom
+				segs := []struct {
+					v int64
+					c color
+				}{
+					{day.Codex, providerColor(0)},
+					{day.OpenCode, providerColor(1)},
+					{day.Antigravity, providerColor(2)},
+					{day.Other, muted},
+				}
+				for _, seg := range segs {
+					if seg.v <= 0 {
+						continue
+					}
+					sh := int(math.Round(float64(totalH) * float64(seg.v) / float64(tot)))
+					if sh < 1 {
+						sh = 1
+					}
+					if cy-sh < chartTop {
+						sh = cy - chartTop
+					}
+					if sh > 0 {
+						cy -= sh
+						d.fill(bx, cy, barW, sh, seg.c)
+					}
+				}
+			}
+
+			// Axis dates (first, middle if >= 5 days, last).
+			axisY := chartBottom + 4
+			d.label(formatDayShort(monthlyTokens.Days[0].Day), chartX, axisY, 70, 12, 8, 400, dim, 0)
+			if n >= 5 {
+				mid := monthlyTokens.Days[n/2].Day
+				d.label(formatDayShort(mid), chartX+chartW/2-35, axisY, 70, 12, 8, 400, dim, 1)
+			}
+			if n > 1 {
+				d.label(formatDayShort(monthlyTokens.Days[n-1].Day), chartX+chartW-70, axisY, 70, 12, 8, 400, dim, 2)
+			}
+			y = axisY + 18
+			d.line(14, y, width-28, 1, rule)
+			y += 8
+		}
+
+		// 3. By Provider 3-column summary strip.
+		d.label("BY PROVIDER", 14, y, 140, 14, 9, 700, dim, 0)
+		y += 17
+		const pColW = 108
+		pColX := []int{14, 131, 248}
+		for i, p := range monthlyTokens.Providers {
+			if i >= len(pColX) {
+				break
+			}
+			px := pColX[i]
 			accent := tokenProviderColor(p.Provider)
 			share := "0%"
+			var frac float64
 			if totalTokens > 0 && p.Tokens > 0 {
-				pct := float64(p.Tokens) * 100 / float64(totalTokens)
+				frac = float64(p.Tokens) / float64(totalTokens)
+				pct := frac * 100
 				if pct < 1 {
 					share = "<1%"
 				} else {
 					share = fmt.Sprintf("%.0f%%", math.Round(pct))
 				}
 			}
-			labelC := muted
-			valC := ink
+			nameC, valC := ink, accent
 			if p.Tokens == 0 {
-				labelC = dim
-				valC = dim
+				nameC, valC = dim, dim
 			}
-			d.fill(204, ly+5, 5, 5, accent)
-			d.label(tokenProviderName(p.Provider), 214, ly, 92, 15, 10, 600, labelC, 0)
-			d.label(share, 310, ly, 46, 15, 10, 650, valC, 2)
-			ly += 16
-		}
-
-		// Segmented proportional bar across all providers.
-		const barX, barY, barW, barH = 14, 117, width - 28, 7
-		d.fill(barX, barY, barW, barH, track)
-		if totalTokens > 0 {
-			cx := barX
-			drawn := 0
-			for _, p := range monthlyTokens.Providers {
-				if p.Tokens <= 0 {
-					continue
-				}
-				segW := int(math.Round(float64(barW) * float64(p.Tokens) / float64(totalTokens)))
-				if segW < 3 {
-					segW = 3
-				}
-				if drawn > 0 && cx+2 < barX+barW {
-					d.fill(cx, barY, 2, barH, bandBg)
-					cx += 2
-				}
-				if cx+segW > barX+barW {
-					segW = barX + barW - cx
-				}
-				if segW > 0 {
-					d.fill(cx, barY, segW, barH, tokenProviderColor(p.Provider))
-					cx += segW
-					drawn++
-				}
+			d.fill(px, y+4, 5, 5, accent)
+			d.label(tokenProviderName(p.Provider), px+9, y, pColW-32, 14, 10, 650, nameC, 0)
+			d.label(share, px+pColW-26, y, 26, 14, 9, 400, dim, 2)
+			d.label(compactTokenCount(p.Tokens), px, y+16, pColW, 18, 13, 700, valC, 0)
+			d.fill(px, y+36, pColW, 4, track)
+			if frac > 0 {
+				d.fill(px, y+36, max(2, int(math.Round(float64(pColW)*frac))), 4, accent)
 			}
 		}
-		d.line(14, 133, width-28, 1, rule)
+		y += 47
+		d.line(14, y, width-28, 1, rule)
+		y += 8
 
-		// Provider and model breakdown rows.
-		rows := tokenPanelRows()
-		availH := actionY - 12 - 144
-		headerCount, modelCount := 0, 0
-		for _, r := range rows {
-			if r.Header {
-				headerCount++
-			} else {
-				modelCount++
+		// 4. Ranked Top Models list.
+		d.label("TOP MODELS", 14, y, 160, 14, 9, 700, dim, 0)
+		d.label("TOKENS", width-82, y, 68, 14, 9, 700, dim, 2)
+		y += 17
+
+		ranked := rankedTokenModels()
+		if len(ranked) == 0 {
+			d.label("No model usage recorded this month.", 14, y+4, width-28, 18, 10, 400, dim, 0)
+		} else {
+			maxModel := ranked[0].Tokens
+			availH := actionY - 12 - y
+			rowH := 25
+			maxVisible := max(1, availH/rowH)
+			if len(ranked) > maxVisible {
+				// Reserve 16px for the "+N more models" note.
+				maxVisible = max(1, (availH-16)/rowH)
 			}
-		}
-		headerH, modelH, gapH := 26, 24, 10
-		needed := headerCount*headerH + modelCount*modelH + max(0, headerCount-1)*gapH
-		if needed > availH && len(rows) > 0 {
-			scale := float64(availH) / float64(needed)
-			headerH = max(18, int(float64(headerH)*scale))
-			modelH = max(16, int(float64(modelH)*scale))
-			gapH = max(4, int(float64(gapH)*scale))
-		}
-
-		y := 142
-		for i, row := range rows {
-			accent := tokenProviderColor(row.Provider)
-			if row.Header {
-				if i > 0 {
-					y += gapH
-					d.line(14, y-gapH/2, width-28, 1, track)
-				}
-				midY := y + headerH/2
-				nameC, valC := ink, ink
-				if row.Tokens == 0 {
-					nameC, valC = dim, dim
-				}
-				d.fill(14, midY-6, 3, 12, accent)
-				d.label(row.Name, 22, midY-9, 240, 18, 12, 700, nameC, 0)
-				d.label(compactTokenCount(row.Tokens), 270, midY-9, 86, 18, 12, 700, valC, 2)
-				y += headerH
-			} else {
-				midY := y + modelH/2
-				d.label(row.Name, 24, midY-8, 186, 16, 10, 400, muted, 0)
-				// Mini proportional bar relative to largest model.
+			shown := min(len(ranked), maxVisible)
+			for i := 0; i < shown; i++ {
+				m := ranked[i]
+				accent := tokenProviderColor(m.Provider)
+				d.line(14, y, width-28, 1, track)
+				midY := y + rowH/2
+				d.fill(14, midY-2, 4, 4, accent)
+				d.label(m.Model, 24, midY-8, 186, 16, 10, 400, ink, 0)
 				const mbX, mbW, mbH = 216, 68, 4
 				d.fill(mbX, midY-2, mbW, mbH, track)
-				if maxModelTokens > 0 && row.Tokens > 0 {
-					fillW := max(2, int(math.Round(float64(mbW)*float64(row.Tokens)/float64(maxModelTokens))))
+				if maxModel > 0 && m.Tokens > 0 {
+					fillW := max(2, int(math.Round(float64(mbW)*float64(m.Tokens)/float64(maxModel))))
 					d.fill(mbX, midY-2, fillW, mbH, accent)
 				}
-				d.label(compactTokenCount(row.Tokens), 288, midY-8, 68, 16, 10, 600, ink, 2)
-				y += modelH
+				d.label(compactTokenCount(m.Tokens), 288, midY-8, 68, 16, 10, 600, ink, 2)
+				y += rowH
+			}
+			if extra := len(ranked) - shown; extra > 0 {
+				d.label(fmt.Sprintf("+%d more models", extra), 14, y+3, width-28, 14, 9, 400, dim, 0)
 			}
 		}
 	}
