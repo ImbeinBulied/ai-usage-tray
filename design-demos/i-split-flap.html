@@ -1,0 +1,59 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>I — Split-flap digits</title>
+<style>
+:root{--background:#202222;--foreground:#dfe1de;--muted:#b6b9b5;--card:#202222;--popover:#202222;--secondary:#3b3f3d;--border:#505450;--ring:#8fb8dd;--primary:#dfe1de;--accent:#8fb8dd;--destructive:#ef9a9a;--warning:#e8c489;--success:#8fd0a8;--info:#8fb8dd;--code-background:#151615;--radius:0px;--font-sans:"Segoe UI",sans-serif;--font-mono:Consolas,monospace;--paper:#202222;--ink:#dfe1de;--rule:#505450;--track:#3b3f3d;--dim:#9aa09c;--blue:#8fb8dd;--green:#8fd0a8;--purple:#c9a9e8}
+*{box-sizing:border-box}body{margin:0;font:var(--font-sans)}
+.cap{font-size:15px;color:var(--muted);margin:0 0 12px}.cap b{color:var(--ink);font-size:17px}
+.win{width:740px;background:var(--paper);border:2px solid var(--rule);padding:26px 26px 24px}
+.head{display:flex;align-items:baseline;justify-content:space-between}.head h1{font:700 40px/1 Cambria,serif;margin:0;color:var(--ink)}.head .deep{font-size:22px;font-weight:600;color:var(--muted)}
+.hr{border-top:4px solid var(--ink);margin:18px 0 0}
+.flapcols{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;height:300px;padding:14px 0 0}
+.flap{border-left:1px solid var(--rule);padding-left:16px}.flap:first-child{border-left:0;padding-left:4px}
+.who{font-size:24px;font-weight:700;color:var(--muted);white-space:nowrap}.who span{font-size:20px;font-weight:400;color:var(--dim);margin-left:6px}
+.cells{display:flex;gap:4px;margin-top:16px;align-items:center}
+.cell{position:relative;width:52px;height:62px;background:#151615;border:2px solid var(--rule);display:flex;align-items:center;justify-content:center;font:400 44px/1 Cambria,serif;color:var(--ink)}
+.cell:after{content:"";position:absolute;left:0;right:0;top:50%;border-top:2px solid var(--paper)}
+.cell.pct{width:38px;height:50px;font-size:26px;color:var(--dim)}
+.lamp{height:6px;width:100%;background:var(--track);margin-top:12px}
+.meter{height:18px;background:var(--track);margin-top:12px;position:relative}.meter i{display:block;height:100%;background:var(--blue)}
+.meter b{position:absolute;top:-5px;bottom:-5px;width:4px;background:var(--paper);border-left:2px solid var(--ink);border-right:2px solid var(--ink)}
+.state{font:700 17px var(--font-mono);letter-spacing:.06em;color:var(--blue);margin-top:12px}
+.meta{font-size:19px;color:var(--muted);margin-top:4px;line-height:1.35}
+.divider{border-top:2px solid var(--rule);margin-top:8px}
+.other{padding-top:10px}.other h2{font-size:24px;font-weight:700;color:var(--muted);margin:0 0 8px}
+.grp{padding:8px 0;border-top:1px solid var(--rule)}.grp:first-of-type{border-top:0}
+.grp .gname{font-size:24px;font-weight:700;color:var(--muted);margin-bottom:6px}
+.row{display:grid;grid-template-columns:240px 1fr 110px;align-items:center;gap:14px;height:38px}
+.row .label{font-size:20px;color:var(--ink);white-space:nowrap}
+.row .meter{margin:0;height:14px}.row .meter i{display:block;height:100%;background:var(--ink)}
+.row .val{font-size:24px;font-weight:650;text-align:right;color:var(--ink)}
+.resettime{font-size:20px;color:var(--muted);text-align:right;margin-top:-4px}
+.foot{border-top:4px solid var(--ink);margin-top:12px;padding-top:14px;display:flex;align-items:center;gap:16px}
+.foot .all{font-size:22px;color:var(--muted);flex:1}
+.btn{font-size:22px;font-weight:600;border:2px solid var(--rule);padding:6px 16px;color:var(--ink)}.btn.primary{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+</style></head><body>
+<p class="cap"><b>I — Split-flap digits.</b> Counts sit in fixed cells with a seam, like a departure board; the row lamp carries pace.</p>
+<div class="win">
+  <div class="head"><h1>Usage limits</h1><span class="deep">DeepSeek off-peak · 42h 7m</span></div><div class="hr"></div>
+  <div class="flapcols">
+    <div class="flap"><div class="who">Codex <span>Weekly</span></div>
+      <div class="cells"><div class="cell">9</div><div class="cell">4</div><div class="cell pct">%</div></div>
+      <div class="lamp" style="background:var(--blue)"></div><div class="meter"><i style="width:94%"></i><b style="left:calc(94% - 2px)"></b></div>
+      <div class="state">ON PACE</div><div class="meta">8.3% left today<br>Dec 19 · 10:02 AM</div></div>
+    <div class="flap"><div class="who">OpenCode Go <span>Monthly</span></div>
+      <div class="cells"><div class="cell">9</div><div class="cell">7</div><div class="cell pct">%</div></div>
+      <div class="lamp" style="background:var(--green)"></div><div class="meter"><i style="width:97%"></i><b style="left:calc(97% - 2px)"></b></div>
+      <div class="state" style="color:var(--green)">ON PACE</div><div class="meta">1.3% left today<br>Jan 10 · 10:45 AM</div></div>
+    <div class="flap"><div class="who">Gemini <span>Weekly</span></div>
+      <div class="cells"><div class="cell">2</div><div class="cell">6</div><div class="cell pct">%</div></div>
+      <div class="lamp" style="background:var(--blue)"></div><div class="meter"><i style="width:26%"></i><b style="left:calc(25.6% - 2px)"></b></div>
+      <div class="state">ON PACE</div><div class="meta">25.5% left today<br>Dec 13 · 10:06 AM</div></div>
+  </div>
+  <div class="divider"></div><div class="other">
+    <div class="grp"><div class="gname">Codex</div><div class="row"><span class="label">5h</span><div class="meter"><i style="width:64%"></i></div><span class="val">64%</span></div><div class="resettime">Resets 3:02 PM</div></div>
+    <div class="grp"><div class="gname">OpenCode Go</div><div class="row"><span class="label">5h</span><div class="meter"><i style="width:100%"></i></div><span class="val">100%</span></div><div class="resettime">Resets 4:25 PM</div><div class="row"><span class="label">Weekly</span><div class="meter"><i style="width:94%"></i></div><span class="val">94%</span></div></div>
+    <div class="grp"><div class="gname">Antigravity</div><div class="row"><span class="label">Gemini · 5h</span><div class="meter"><i style="width:100%"></i></div><span class="val">100%</span></div><div class="resettime">Resets 5:19 PM</div><div class="row"><span class="label">Claude &amp; GPT · 5h</span><div class="meter"><i style="width:100%"></i></div><span class="val">100%</span></div><div class="row"><span class="label">Claude &amp; GPT · Weekly</span><div class="meter"><i style="width:100%"></i></div><span class="val">100%</span></div></div>
+  </div>
+  <div class="foot"><span class="all">All healthy</span><span class="btn">Tokens</span><span class="btn">Health</span><span class="btn primary">Refresh</span></div>
+</div>
+</body></html>
