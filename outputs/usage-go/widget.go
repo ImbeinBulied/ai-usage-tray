@@ -167,60 +167,96 @@ func pacePresentation(left float64, budget dailyAllowance) (string, color) {
 	}
 }
 
+// compactPacePresentation returns a concise pace label that fits inside a
+// narrow matrix column without truncation (the row header already says "Pace").
+func compactPacePresentation(left float64, budget dailyAllowance) (string, color) {
+	carryover, excess := budget.variance(left)
+	switch {
+	case excess > 1e-9:
+		if excess < 0.1 {
+			return "<0.1% over", over
+		}
+		return fmt.Sprintf("%.1f%% over", excess), over
+	case carryover > 1e-9:
+		if carryover < 0.1 {
+			return "<0.1% under", under
+		}
+		return fmt.Sprintf("%.1f%% under", carryover), under
+	default:
+		return "On pace", onPaceColor()
+	}
+}
+
 // paintPriorityMatrix renders the three long-window quotas as an aligned
 // comparison grid: read across a row to compare providers instead of reading
 // three separate cards.
 func paintPriorityMatrix(d painter, now time.Time) {
-	const labelX, colW = 14, 86
-	colX := []int{84, 174, 264}
+	const (
+		leftMargin = 14
+		innerW     = width - leftMargin*2 // 342px (14..356)
+		labelW     = 64
+		colW       = 84
+	)
+	colX := []int{86, 179, 272} // 272+84 = 356, flush with right margin
 
-	d.label("Window", labelX, 49, 66, 16, 10, 700, muted, 0)
+	d.label("Window", leftMargin, 55, labelW, 16, 10, 700, muted, 0)
 	for i, c := range columns {
 		x := colX[i]
-		if i > 0 {
-			d.line(x-6, 48, 1, 154, rule)
-		}
-		d.label(c.Name, x, 45, colW, 17, 11, 700, ink, 0)
-		d.label(c.Period, x, 59, colW, 14, 9, 400, muted, 0)
+		accent := providerColor(i)
+		d.fill(x, 47, 24, 2, accent)
+		d.label(c.Name, x, 52, colW, 15, 11, 700, ink, 0)
+		d.label(c.Period, x, 66, colW, 13, 9, 400, muted, 0)
 	}
-	d.line(labelX, 72, width-28, 1, ink)
+	d.line(leftMargin, 81, innerW, 1, rule)
 
 	for _, row := range []struct {
 		name string
 		y    int
 		rule int
 	}{
-		{"Remaining", 78, 0},
-		{"Left today", 108, 104},
-		{"Pace", 136, 132},
-		{"Resets", 164, 158},
+		{"Remaining", 93, 0},
+		{"Left today", 146, 139},
+		{"Pace", 176, 170},
+		{"Resets", 206, 200},
 	} {
 		if row.rule > 0 {
-			d.line(labelX, row.rule, width-28, 1, rule)
+			d.line(leftMargin, row.rule, innerW, 1, track)
 		}
-		d.label(row.name, labelX, row.y, 66, 18, 10, 700, muted, 0)
+		d.label(row.name, leftMargin, row.y, labelW, 18, 10, 700, muted, 0)
 	}
 
 	for i, c := range columns {
 		x := colX[i]
 		accent := providerColor(i)
 		q, ok := data[c.Key]
-		pc := ink
+		pc := muted
 		paceText, leftText := "—", "—"
 		if budget, yes := q.allowance(now); yes {
-			paceText, pc = pacePresentation(q.Left, budget)
+			paceText, pc = compactPacePresentation(q.Left, budget)
 			leftText = fmt.Sprintf("%.1f%%", max(0, q.Left-budget.afterToday))
 		}
-		d.label(percent(q, ok), x, 75, colW, 24, 20, 700, accent, 0)
-		d.meter(q, ok, x, 99, 80, 7, accent, track, ink, now)
-		d.label(leftText, x, 108, colW, 22, 15, 600, ink, 0)
-		d.label(paceText, x, 136, colW, 20, 11, 650, pc, 0)
+		number := "—"
+		if ok {
+			number = fmt.Sprintf("%.0f", q.Left)
+		}
+		d.text(number, x, 82, colW, 38, 30, 400, "Cambria", accent, 0)
+		if ok {
+			d.percentSign(number, x, 82, accent)
+		}
+		d.meter(q, ok, x, 122, colW, 7, accent, track, ink, now)
+		d.label(leftText, x, 145, colW, 20, 14, 700, ink, 0)
+		if paceText != "—" {
+			d.fill(x, 183, 5, 5, pc)
+			d.label(paceText, x+9, 176, colW-9, 18, 11, 650, pc, 0)
+		} else {
+			d.label(paceText, x, 176, colW, 18, 11, 400, muted, 0)
+		}
 		if !q.Reset.IsZero() {
 			r := q.Reset.Local()
-			d.label(r.Format("Jan 2"), x, 161, colW, 18, 11, 600, ink, 0)
-			d.label(r.Format("3:04 PM"), x, 176, colW, 15, 9, 400, muted, 0)
+			d.label(r.Format("Jan 2"), x, 205, colW, 16, 11, 600, ink, 0)
+			d.label(r.Format("3:04 PM"), x, 219, colW, 14, 9, 400, muted, 0)
 		} else {
-			d.label("—", x, 161, colW, 18, 11, 400, muted, 0)
+			d.label("—", x, 205, colW, 16, 11, 400, muted, 0)
 		}
 	}
 }
@@ -249,14 +285,14 @@ func paintDashboard(d painter, now time.Time, drawButtons bool) {
 	}
 	d.fill(0, 0, width, height, rule)
 	d.fill(1, 1, width-2, height-2, paper)
-	d.text("Usage limits", 13, 9, 135, 25, 20, 700, "Cambria", ink, 0)
+	d.text("Usage limits", 14, 9, 135, 25, 20, 700, "Cambria", ink, 0)
 
-	d.label(statusDeep(), 152, 10, width-165, 24, 11, 600, deepSeekInk(), 2)
-	d.line(13, 39, width-26, 2, ink)
+	d.label(statusDeep(), 152, 10, width-166, 24, 11, 600, deepSeekInk(), 2)
+	d.line(14, 40, width-28, 2, ink)
 	paintPriorityMatrix(d, now)
-	d.line(13, 222, width-26, 1, rule)
+	d.line(14, 240, width-28, 1, rule)
 	paintOthers(d, now)
-	d.line(13, actionY-7, width-26, 2, ink)
+	d.line(14, actionY-7, width-28, 2, ink)
 	paintDashboardFooter(d, now, drawButtons)
 }
 
@@ -493,34 +529,42 @@ func paintOthers(d painter, now time.Time) {
 		}
 	}
 
-	y := 232
+	y := 250
+	rowH := 34
+	if len(rows) > 6 {
+		rowH = 30
+	}
 	drawRows := func(label string, bucket []otherRow, clockTime bool) {
 		if len(bucket) == 0 {
 			return
 		}
-		d.label(label, 14, y, 280, 16, 10, 700, muted, 0)
-		y += 18
+		d.label(label, 14, y, width-28, 16, 10, 700, muted, 0)
+		y += 20
 		for _, row := range bucket {
+			d.line(14, y, width-28, 1, track)
 			q, ok := data[row.key]
 			clock := "—"
+			clockColor, clockWeight := muted, 400
 			if !row.reset.IsZero() {
+				clockColor, clockWeight = ink, 600
 				if clockTime {
 					clock = row.reset.Local().Format("3:04 PM")
 				} else {
 					clock = row.reset.Local().Format("Jan 2")
 				}
 			}
-			d.label(clock, 14, y+8, 75, 20, 10, 600, ink, 0)
-			d.label(row.name, 95, y+8, 120, 20, 10, 400, muted, 0)
-			d.meter(q, ok, 220, y+16, 93, 7, ink, track, ink, now)
-			d.label(percent(q, ok), width-52, y+8, 38, 20, 11, 650, ink, 2)
-			y += 38
+			midY := y + rowH/2
+			d.label(clock, 14, midY-10, 54, 20, 10, clockWeight, clockColor, 0)
+			d.label(row.name, 74, midY-10, 136, 20, 10, 400, ink, 0)
+			d.meter(q, ok, 216, midY-3, 96, 6, muted, track, ink, now)
+			d.label(percent(q, ok), width-54, midY-10, 40, 20, 11, 650, ink, 2)
+			y += rowH
 		}
 	}
 	drawRows("Next resets today", soon, true)
 	if len(later) > 0 {
 		if len(soon) > 0 {
-			y += 16
+			y += 18
 		}
 		drawRows("Later", later, false)
 	}
