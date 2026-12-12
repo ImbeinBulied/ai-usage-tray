@@ -340,6 +340,7 @@ func paintDashboard(d painter, now time.Time, drawButtons bool) {
 	paintPriorityMatrix(d, now)
 	d.line(14, 240, width-28, 1, rule)
 	paintOthers(d, now)
+	paintUsagePulse(d)
 	d.line(14, actionY-7, width-28, 2, ink)
 	paintDashboardFooter(d, now, drawButtons)
 }
@@ -1018,6 +1019,45 @@ func healthNext(value, now time.Time) string {
 	}
 	return value.Local().Format("Jan 2 15:04")
 }
+func paintUsagePulse(d painter) {
+	const topY = 486
+	const bandH = actionY - 7 - topY // 48px (486..534)
+	dim := dimColor()
+
+	d.line(14, topY, width-28, 1, rule)
+	d.fill(1, topY+1, width-2, bandH-1, heroBandColor())
+	d.line(248, topY+9, 1, bandH-18, track)
+
+	// Left side: Live speed (active model + TPS) paired with Cache hit %.
+	d.label("LIVE SPEED", 14, topY+7, 92, 12, 8, 700, dim, 0)
+	t := monthlyTokens.Totals
+	inputTotal := t.UncachedInputTokens + t.CachedInputTokens + t.CacheCreationTokens
+	if monthlyTokens.Available && inputTotal > 0 {
+		cachePct := fmt.Sprintf("%.0f%% cache", math.Round(float64(t.CachedInputTokens)*100/float64(inputTotal)))
+		d.label(cachePct, 148, topY+7, 92, 12, 9, 600, providerColor(1), 2)
+	}
+	if liveTPS.Available && len(liveTPS.Models) > 0 {
+		active := liveTPS.Models[0]
+		d.fill(14, topY+29, 5, 5, tokenProviderColor(active.Provider))
+		d.label(active.Model, 24, topY+23, 152, 16, 10, 400, muted, 0)
+		d.label(formatTPSRow(active.LastTPS)+" t/s", 178, topY+22, 62, 18, 11, 700, ink, 2)
+	} else {
+		d.label("No recent turns", 14, topY+23, 226, 16, 10, 400, dim, 0)
+	}
+
+	// Right side: Month tokens standalone.
+	d.label("MONTH TOKENS", 258, topY+7, 98, 12, 8, 700, dim, 0)
+	if monthlyTokens.Available {
+		var total int64
+		for _, p := range monthlyTokens.Providers {
+			total += p.Tokens
+		}
+		d.text(compactTokenCount(total), 258, topY+20, 98, 22, 18, 400, "Cambria", ink, 0)
+	} else {
+		d.text("—", 258, topY+20, 98, 22, 18, 400, "Cambria", dim, 0)
+	}
+}
+
 func paintOthers(d painter, now time.Time) {
 	type otherRow struct {
 		name  string
@@ -1049,16 +1089,16 @@ func paintOthers(d painter, now time.Time) {
 		return ri.Before(rj)
 	})
 
-	resetsToday := func(t time.Time) bool {
+	resetsSoon := func(t time.Time) bool {
 		if t.IsZero() {
 			return false
 		}
-		r, n := t.Local(), now.Local()
-		return r.Year() == n.Year() && r.YearDay() == n.YearDay()
+		delta := t.Sub(now)
+		return delta >= -time.Minute && delta <= 24*time.Hour
 	}
 	var soon, later []otherRow
 	for _, row := range rows {
-		if resetsToday(row.reset) {
+		if resetsSoon(row.reset) {
 			soon = append(soon, row)
 		} else {
 			later = append(later, row)
@@ -1066,10 +1106,10 @@ func paintOthers(d painter, now time.Time) {
 	}
 
 	dim := dimColor()
-	y := 250
-	todayRowH, laterRowH := 34, 30
+	y := 248
+	todayRowH, laterRowH := 31, 27
 	if len(rows) > 6 {
-		todayRowH, laterRowH = 30, 27
+		todayRowH, laterRowH = 27, 24
 	}
 	drawRows := func(label string, bucket []otherRow, clockTime bool) {
 		if len(bucket) == 0 {
@@ -1082,7 +1122,7 @@ func paintOthers(d painter, now time.Time) {
 			headColor = dim
 		}
 		d.label(label, 14, y, width-28, 15, 9, 700, headColor, 0)
-		y += 18
+		y += 17
 		for _, row := range bucket {
 			d.line(14, y, width-28, 1, track)
 			q, ok := data[row.key]
@@ -1113,10 +1153,10 @@ func paintOthers(d painter, now time.Time) {
 			y += rowH
 		}
 	}
-	drawRows("NEXT RESETS TODAY", soon, true)
+	drawRows("NEXT RESETS", soon, true)
 	if len(later) > 0 {
 		if len(soon) > 0 {
-			y += 18
+			y += 12
 		}
 		drawRows("LATER", later, false)
 	}
