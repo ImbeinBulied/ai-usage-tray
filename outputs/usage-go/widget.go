@@ -355,53 +355,132 @@ func paintDashboardFooter(d painter, now time.Time, drawButtons bool) {
 	paintDashboardButtons(d, drawButtons)
 }
 
+func healthBadgeColors(h providerHealth) (string, color, color) {
+	switch {
+	case h.Checking:
+		if darkTheme {
+			return "Checking…", rgb(138, 168, 196), rgb(39, 46, 53)
+		}
+		return "Checking…", onPaceColor(), rgb(224, 233, 240)
+	case h.LastError != "":
+		if darkTheme {
+			return "Unavailable", rgb(198, 144, 134), rgb(52, 41, 40)
+		}
+		return "Unavailable", over, rgb(242, 224, 214)
+	case h.Source != "":
+		if darkTheme {
+			return h.Source, rgb(138, 174, 144), rgb(39, 48, 42)
+		}
+		return h.Source, under, rgb(225, 237, 224)
+	default:
+		if darkTheme {
+			return "Not checked", dimColor(), rgb(42, 45, 44)
+		}
+		return "Not checked", dimColor(), rgb(232, 224, 206)
+	}
+}
+
 func paintHealthPanel(d painter, now time.Time, drawButtons bool) {
 	d.fill(0, 0, width, height, rule)
 	d.fill(1, 1, width-2, height-2, paper)
-	d.text("Provider health", 13, 9, 200, 25, 20, 700, "Cambria", ink, 0)
-	d.label("Live checks, snapshots, and retries", 13, 32, width-26, 15, 10, 400, muted, 0)
-	d.line(13, 50, width-26, 2, ink)
+	dim := dimColor()
+	d.text("Provider health", 14, 9, 200, 25, 20, 700, "Cambria", ink, 0)
+	d.label("Live checks, snapshots, and retries", 14, 33, width-28, 14, 9, 400, dim, 0)
+	d.line(14, 50, width-28, 2, ink)
 
-	y := 60
+	// Elevated summary hero band matching Main & Tokens.
+	healthyCount, degradedCount := 0, 0
+	var earliestNext time.Time
+	for i := range providers {
+		h := providerStatus[i]
+		if h.LastError != "" {
+			degradedCount++
+		} else if h.Source != "" {
+			healthyCount++
+		}
+		if !h.NextAttempt.IsZero() && (earliestNext.IsZero() || h.NextAttempt.Before(earliestNext)) {
+			earliestNext = h.NextAttempt
+		}
+	}
+	d.fill(1, 52, width-2, 62, heroBandColor())
+	d.line(127, 60, 1, 46, track)
+	d.line(241, 60, 1, 46, track)
+
+	healthyColor := dim
+	healthySub := "not checked"
+	if degradedCount > 0 {
+		if darkTheme {
+			healthyColor = rgb(198, 144, 134)
+		} else {
+			healthyColor = over
+		}
+		healthySub = fmt.Sprintf("%d degraded", degradedCount)
+	} else if healthyCount > 0 {
+		healthyColor = providerColor(1)
+		healthySub = "all healthy"
+	}
+	d.label("HEALTHY", 14, 58, 108, 12, 8, 700, dim, 0)
+	d.text(fmt.Sprintf("%d / %d", healthyCount, len(providers)), 14, 70, 108, 26, 22, 400, "Cambria", healthyColor, 0)
+	d.label(healthySub, 14, 97, 108, 13, 9, 400, dim, 0)
+
+	d.label("NEXT CHECK", 134, 58, 102, 12, 8, 700, dim, 0)
+	d.text(healthNext(earliestNext, now), 134, 73, 102, 22, 16, 400, "Cambria", ink, 0)
+	d.label("scheduled", 134, 97, 102, 13, 9, 400, dim, 0)
+
+	snapVal, snapSub := "Live", "direct poll"
+	if s := t3SnapshotLabel(); s != "" {
+		snapVal = strings.TrimPrefix(s, "T3 as of ")
+		snapSub = "T3 snapshot"
+	}
+	d.label("DATA SOURCE", 248, 58, 108, 12, 8, 700, dim, 0)
+	d.text(snapVal, 248, 73, 108, 22, 16, 400, "Cambria", ink, 0)
+	d.label(snapSub, 248, 97, 108, 13, 9, 400, dim, 0)
+	d.line(14, 114, width-28, 1, rule)
+
+	y := 126
 	for i, provider := range providers {
 		health := providerStatus[i]
-		status, statusColor := "Not checked", muted
-		switch {
-		case health.Checking:
-			status, statusColor = "Checking…", onPaceColor()
-		case health.LastError != "":
-			status, statusColor = "Unavailable", over
-		case health.Source != "":
-			status, statusColor = health.Source, under
-		}
-		d.label(provider.name, 14, y, 225, 20, 14, 700, ink, 0)
-		d.label(status, 250, y, 105, 20, 11, 650, statusColor, 2)
-		d.label("Last attempt", 14, y+25, 92, 13, 10, 400, muted, 0)
-		d.label(healthTime(health.LastAttempt), 99, y+25, 105, 13, 10, 500, ink, 0)
-		d.label("Last success", 213, y+25, 88, 13, 10, 400, muted, 0)
-		d.label(healthTime(health.LastSuccess), 295, y+25, 60, 13, 10, 500, ink, 2)
-		d.label("Next attempt", 14, y+45, 92, 13, 10, 400, muted, 0)
-		d.label(healthNext(health.NextAttempt, now), 99, y+45, 120, 13, 10, 500, ink, 0)
+		accent := providerColor(i)
+		badgeText, badgeFg, badgeBg := healthBadgeColors(health)
+
+		d.fill(14, y+3, 3, 14, accent)
+		d.label(provider.name, 22, y, 220, 20, 13, 700, ink, 0)
+		d.fill(width-102, y+1, 88, 19, badgeBg)
+		d.label(badgeText, width-102, y+1, 88, 19, 10, 700, badgeFg, 1)
+
+		// 3-column timing grid.
+		d.label("LAST ATTEMPT", 14, y+29, 108, 12, 8, 700, dim, 0)
+		d.label(healthTime(health.LastAttempt), 14, y+43, 108, 15, 10, 600, ink, 0)
+
+		d.label("LAST SUCCESS", 131, y+29, 108, 12, 8, 700, dim, 0)
+		d.label(healthTime(health.LastSuccess), 131, y+43, 108, 15, 10, 600, ink, 0)
+
+		d.label("NEXT ATTEMPT", 248, y+29, 108, 12, 8, 700, dim, 0)
+		d.label(healthNext(health.NextAttempt, now), 248, y+43, 108, 15, 10, 600, ink, 0)
+
 		result := health.LastError
-		resultColor := muted
+		resultColor := dim
 		if result == "" {
 			if health.LastSuccess.IsZero() {
 				result = "No successful check recorded"
 			} else {
 				result = "No error recorded"
 			}
+		} else if darkTheme {
+			resultColor = rgb(198, 144, 134)
 		} else {
 			resultColor = over
 		}
-		d.label("Latest result", 14, y+67, 84, 13, 10, 400, muted, 0)
-		d.label(result, 99, y+67, 256, 32, 10, 500, resultColor, 0)
+		d.label("LATEST RESULT", 14, y+68, 100, 12, 8, 700, dim, 0)
+		d.label(result, 14, y+82, width-28, 28, 10, 400, resultColor, 0)
+
 		if i < len(providers)-1 {
-			d.line(14, y+112, width-29, 1, rule)
+			d.line(14, y+122, width-28, 1, rule)
 		}
-		y += 123
+		y += 134
 	}
 
-	d.line(13, actionY-7, width-26, 2, ink)
+	d.line(14, actionY-7, width-28, 2, ink)
 	footer := compactProviderHealthSummary()
 	if refreshing {
 		footer = "Checking…"
