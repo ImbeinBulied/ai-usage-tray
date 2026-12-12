@@ -426,8 +426,11 @@ func paintOthers(d painter, now time.Time) {
 		for _, period := range grp.Periods {
 			key := grp.Prefix + period
 			name := strings.ReplaceAll(period, "/", " · ")
-			if strings.HasPrefix(period, "Gemini/") {
+			switch {
+			case strings.HasPrefix(period, "Gemini/"):
 				name = "Antigravity · Gemini " + strings.TrimPrefix(period, "Gemini/")
+			case grp.Name != "Antigravity":
+				name = grp.Name + " · " + name
 			}
 			rows = append(rows, otherRow{name: name, key: key, reset: data[key].Reset})
 		}
@@ -476,17 +479,17 @@ func paintOthers(d painter, now time.Time) {
 					clock = row.reset.Local().Format("Jan 2")
 				}
 			}
-			d.label(clock, 14, y+4, 75, 20, 10, 600, ink, 0)
-			d.label(row.name, 95, y+4, 120, 20, 10, 400, muted, 0)
-			d.meter(q, ok, 220, y+11, 93, 7, ink, track, ink, now)
-			d.label(percent(q, ok), width-52, y+4, 38, 20, 11, 650, ink, 2)
-			y += 30
+			d.label(clock, 14, y+8, 75, 20, 10, 600, ink, 0)
+			d.label(row.name, 95, y+8, 120, 20, 10, 400, muted, 0)
+			d.meter(q, ok, 220, y+16, 93, 7, ink, track, ink, now)
+			d.label(percent(q, ok), width-52, y+8, 38, 20, 11, 650, ink, 2)
+			y += 38
 		}
 	}
 	drawRows("Next resets today", soon, true)
 	if len(later) > 0 {
 		if len(soon) > 0 {
-			y += 10
+			y += 16
 		}
 		drawRows("Later", later, false)
 	}
