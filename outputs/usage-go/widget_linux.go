@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"time"
 )
 
@@ -71,7 +72,9 @@ type desktopWidget struct {
 }
 
 func startDesktopWidget() (*desktopWidget, error) {
-	cmd := exec.Command("python3", "-u", "-c", widgetScript, filepath.Join(filepath.Dir(positionFile), "launcher.json"))
+	cmd := exec.Command("python3", "-u", "-c", widgetScript,
+		filepath.Join(filepath.Dir(positionFile), "launcher.json"),
+		strconv.Itoa(hoverWidth), strconv.Itoa(hoverHeight))
 	cmd.Stderr = os.Stderr
 	in, err := cmd.StdinPipe()
 	if err != nil {

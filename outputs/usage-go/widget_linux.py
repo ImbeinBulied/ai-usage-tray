@@ -437,7 +437,7 @@ class DeepSeekPill:
 
 
 class Tray:
-    def __init__(self, root, position_file):
+    def __init__(self, root, position_file, hover_width, hover_height):
         self.root = root
         self.position_file = position_file
         self.scale = root.winfo_fpixels("1i") / 96
@@ -456,7 +456,7 @@ class Tray:
         self.canvas = tk.Canvas(root, bg=PAPER, highlightthickness=0, cursor="hand2", takefocus=True)
         self.canvas.pack(fill="both", expand=True)
         self.full = Panel(self, "AI Usage Tray", 370, 564, True)
-        self.compact = Panel(self, "AI Usage Tray preview", 306, 356, False)
+        self.compact = Panel(self, "AI Usage Tray preview", hover_width, hover_height, False)
         self.canvas.bind("<Enter>", self.enter_launcher)
         self.canvas.bind("<Leave>", self.leave_launcher)
         self.canvas.bind("<ButtonPress-1>", self.press_launcher)
@@ -759,7 +759,7 @@ class Tray:
 def main():
     root = tk.Tk(className="AI Usage Tray")
     root.withdraw()
-    tray = Tray(root, Path(sys.argv[1]))
+    tray = Tray(root, Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]))
     pending = bytearray()
 
     def read(_fd, _mask):
