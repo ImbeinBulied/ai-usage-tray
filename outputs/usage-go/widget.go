@@ -48,6 +48,42 @@ func providerColor(i int) color {
 	}
 }
 
+func heroBandColor() color {
+	if darkTheme {
+		return rgb(39, 42, 43)
+	}
+	return rgb(237, 229, 211)
+}
+
+func dimColor() color {
+	if darkTheme {
+		return rgb(127, 133, 129)
+	}
+	return rgb(130, 122, 105)
+}
+
+func paceBadgeColors(left float64, budget dailyAllowance) (string, color, color) {
+	text, fg := compactPacePresentation(left, budget)
+	carryover, excess := budget.variance(left)
+	switch {
+	case excess > 1e-9:
+		if darkTheme {
+			return text, rgb(224, 145, 130), rgb(62, 46, 44)
+		}
+		return text, fg, rgb(242, 224, 214)
+	case carryover > 1e-9:
+		if darkTheme {
+			return text, fg, rgb(43, 55, 46)
+		}
+		return text, fg, rgb(225, 237, 224)
+	default:
+		if darkTheme {
+			return text, fg, rgb(44, 53, 62)
+		}
+		return text, fg, rgb(224, 233, 240)
+	}
+}
+
 func (d painter) label(s string, x, y, ww, hh, size, weight int, c color, align uintptr) {
 	d.text(s, x, y, ww, hh, size, weight, "Segoe UI Variable Text", c, align)
 }
@@ -188,8 +224,7 @@ func compactPacePresentation(left float64, budget dailyAllowance) (string, color
 }
 
 // paintPriorityMatrix renders the three long-window quotas as an aligned
-// comparison grid: read across a row to compare providers instead of reading
-// three separate cards.
+// comparison grid with an elevated hero band and stepped typographic hierarchy.
 func paintPriorityMatrix(d painter, now time.Time) {
 	const (
 		leftMargin = 14
@@ -198,65 +233,72 @@ func paintPriorityMatrix(d painter, now time.Time) {
 		colW       = 84
 	)
 	colX := []int{86, 179, 272} // 272+84 = 356, flush with right margin
+	dim := dimColor()
 
-	d.label("Window", leftMargin, 55, labelW, 16, 10, 700, muted, 0)
+	d.label("WINDOW", leftMargin, 58, labelW, 14, 9, 700, dim, 0)
 	for i, c := range columns {
 		x := colX[i]
 		accent := providerColor(i)
 		d.fill(x, 47, 24, 2, accent)
 		d.label(c.Name, x, 52, colW, 15, 11, 700, ink, 0)
-		d.label(c.Period, x, 66, colW, 13, 9, 400, muted, 0)
+		d.label(strings.ToUpper(c.Period), x, 66, colW, 12, 8, 400, dim, 0)
 	}
-	d.line(leftMargin, 81, innerW, 1, rule)
+	d.line(leftMargin, 80, innerW, 1, rule)
+
+	// Elevated hero band for the Remaining row.
+	d.fill(1, 81, width-2, 57, heroBandColor())
+	d.line(leftMargin, 138, innerW, 1, rule)
 
 	for _, row := range []struct {
 		name string
 		y    int
 		rule int
 	}{
-		{"Remaining", 93, 0},
-		{"Left today", 146, 139},
-		{"Pace", 176, 170},
-		{"Resets", 206, 200},
+		{"REMAINING", 95, 0},
+		{"LEFT TODAY", 147, 0},
+		{"PACE", 177, 169},
+		{"RESETS", 207, 200},
 	} {
 		if row.rule > 0 {
 			d.line(leftMargin, row.rule, innerW, 1, track)
 		}
-		d.label(row.name, leftMargin, row.y, labelW, 18, 10, 700, muted, 0)
+		d.label(row.name, leftMargin, row.y, labelW, 16, 9, 700, dim, 0)
 	}
 
 	for i, c := range columns {
 		x := colX[i]
 		accent := providerColor(i)
 		q, ok := data[c.Key]
-		pc := muted
 		paceText, leftText := "—", "—"
+		paceFg, paceBg := dim, color(0)
+		hasPace := false
 		if budget, yes := q.allowance(now); yes {
-			paceText, pc = compactPacePresentation(q.Left, budget)
+			paceText, paceFg, paceBg = paceBadgeColors(q.Left, budget)
 			leftText = fmt.Sprintf("%.1f%%", max(0, q.Left-budget.afterToday))
+			hasPace = true
 		}
 		number := "—"
 		if ok {
 			number = fmt.Sprintf("%.0f", q.Left)
 		}
-		d.text(number, x, 82, colW, 38, 30, 400, "Cambria", accent, 0)
+		d.text(number, x, 83, colW, 38, 30, 400, "Cambria", accent, 0)
 		if ok {
-			d.percentSign(number, x, 82, accent)
+			d.percentSign(number, x, 83, accent)
 		}
-		d.meter(q, ok, x, 122, colW, 7, accent, track, ink, now)
-		d.label(leftText, x, 145, colW, 20, 14, 700, ink, 0)
-		if paceText != "—" {
-			d.fill(x, 183, 5, 5, pc)
-			d.label(paceText, x+9, 176, colW-9, 18, 11, 650, pc, 0)
+		d.meter(q, ok, x, 123, colW, 7, accent, track, ink, now)
+		d.label(leftText, x, 145, colW, 20, 15, 700, ink, 0)
+		if hasPace {
+			d.fill(x, 175, colW-4, 19, paceBg)
+			d.label(paceText, x+5, 175, colW-14, 19, 10, 700, paceFg, 0)
 		} else {
-			d.label(paceText, x, 176, colW, 18, 11, 400, muted, 0)
+			d.label(paceText, x, 176, colW, 18, 10, 400, dim, 0)
 		}
 		if !q.Reset.IsZero() {
 			r := q.Reset.Local()
-			d.label(r.Format("Jan 2"), x, 205, colW, 16, 11, 600, ink, 0)
-			d.label(r.Format("3:04 PM"), x, 219, colW, 14, 9, 400, muted, 0)
+			d.label(r.Format("Jan 2"), x, 205, colW, 15, 10, 600, muted, 0)
+			d.label(r.Format("3:04 PM"), x, 219, colW, 13, 9, 400, dim, 0)
 		} else {
-			d.label("—", x, 205, colW, 16, 11, 400, muted, 0)
+			d.label("—", x, 205, colW, 15, 10, 400, dim, 0)
 		}
 	}
 }
@@ -367,10 +409,24 @@ func paintHealthPanel(d painter, now time.Time, drawButtons bool) {
 	paintDashboardButtons(d, drawButtons)
 }
 
+func tokenProviderColor(provider string) color {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "codex":
+		return providerColor(0)
+	case "opencode":
+		return providerColor(1)
+	case "antigravity":
+		return providerColor(2)
+	default:
+		return muted
+	}
+}
+
 func paintTokensPanel(d painter, now time.Time, drawButtons bool) {
 	d.fill(0, 0, width, height, rule)
 	d.fill(1, 1, width-2, height-2, paper)
-	d.text("Monthly tokens", 13, 9, 200, 25, 20, 700, "Cambria", ink, 0)
+	dim := dimColor()
+	d.text("Monthly tokens", 14, 9, 200, 25, 20, 700, "Cambria", ink, 0)
 	subtitle := "Token usage by provider and model"
 	if monthlyTokens.Available {
 		subtitle = monthlyTokens.Month.Format("Jan 2006") + " · local T3 usage cache"
@@ -378,53 +434,168 @@ func paintTokensPanel(d painter, now time.Time, drawButtons bool) {
 			subtitle += " · scan " + monthlyTokens.ReadAt.Local().Format("15:04")
 		}
 	}
-	d.label(subtitle, 13, 32, width-26, 15, 10, 400, muted, 0)
-	d.line(13, 50, width-26, 2, ink)
+	d.label(subtitle, 14, 33, width-28, 14, 9, 400, dim, 0)
+	d.line(14, 50, width-28, 2, ink)
 
-	rows := tokenPanelRows()
 	if !monthlyTokens.Available {
-		d.label("No monthly token summary found.", 14, 66, width-28, 20, 11, 650, ink, 0)
-		d.label("Open T3 usage once to build its local token cache.", 14, 88, width-28, 32, 10, 400, muted, 0)
+		d.fill(1, 52, width-2, 75, heroBandColor())
+		d.label("TOTAL THIS MONTH", 14, 60, width-28, 14, 9, 700, dim, 0)
+		d.label("No monthly token summary found.", 14, 78, width-28, 20, 12, 650, ink, 0)
+		d.label("Open T3 usage once to build its local token cache.", 14, 100, width-28, 18, 10, 400, muted, 0)
+		d.line(14, 127, width-28, 1, rule)
 	} else {
-		rowHeight := min(25, max(16, (actionY-65)/max(1, len(rows))))
-		y := 57
+		var totalTokens, maxModelTokens int64
+		for _, p := range monthlyTokens.Providers {
+			totalTokens += p.Tokens
+			for _, m := range p.Models {
+				if m.Tokens > maxModelTokens {
+					maxModelTokens = m.Tokens
+				}
+			}
+		}
+
+		// Elevated hero band: grand total + provider share legend + segmented bar.
+		bandBg := heroBandColor()
+		d.fill(1, 52, width-2, 81, bandBg)
+		d.label("TOTAL THIS MONTH", 14, 58, 140, 14, 9, 700, dim, 0)
+		d.text(compactTokenCount(totalTokens), 14, 72, 155, 36, 30, 400, "Cambria", ink, 0)
+
+		// Compact right-hand provider share breakdown inside the hero band.
+		ly := 59
+		for _, p := range monthlyTokens.Providers {
+			accent := tokenProviderColor(p.Provider)
+			share := "0%"
+			if totalTokens > 0 && p.Tokens > 0 {
+				pct := float64(p.Tokens) * 100 / float64(totalTokens)
+				if pct < 1 {
+					share = "<1%"
+				} else {
+					share = fmt.Sprintf("%.0f%%", math.Round(pct))
+				}
+			}
+			labelC := muted
+			valC := ink
+			if p.Tokens == 0 {
+				labelC = dim
+				valC = dim
+			}
+			d.fill(204, ly+5, 5, 5, accent)
+			d.label(tokenProviderName(p.Provider), 214, ly, 92, 15, 10, 600, labelC, 0)
+			d.label(share, 310, ly, 46, 15, 10, 650, valC, 2)
+			ly += 16
+		}
+
+		// Segmented proportional bar across all providers.
+		const barX, barY, barW, barH = 14, 117, width - 28, 7
+		d.fill(barX, barY, barW, barH, track)
+		if totalTokens > 0 {
+			cx := barX
+			drawn := 0
+			for _, p := range monthlyTokens.Providers {
+				if p.Tokens <= 0 {
+					continue
+				}
+				segW := int(math.Round(float64(barW) * float64(p.Tokens) / float64(totalTokens)))
+				if segW < 3 {
+					segW = 3
+				}
+				if drawn > 0 && cx+2 < barX+barW {
+					d.fill(cx, barY, 2, barH, bandBg)
+					cx += 2
+				}
+				if cx+segW > barX+barW {
+					segW = barX + barW - cx
+				}
+				if segW > 0 {
+					d.fill(cx, barY, segW, barH, tokenProviderColor(p.Provider))
+					cx += segW
+					drawn++
+				}
+			}
+		}
+		d.line(14, 133, width-28, 1, rule)
+
+		// Provider and model breakdown rows.
+		rows := tokenPanelRows()
+		availH := actionY - 12 - 144
+		headerCount, modelCount := 0, 0
+		for _, r := range rows {
+			if r.Header {
+				headerCount++
+			} else {
+				modelCount++
+			}
+		}
+		headerH, modelH, gapH := 26, 24, 10
+		needed := headerCount*headerH + modelCount*modelH + max(0, headerCount-1)*gapH
+		if needed > availH && len(rows) > 0 {
+			scale := float64(availH) / float64(needed)
+			headerH = max(18, int(float64(headerH)*scale))
+			modelH = max(16, int(float64(modelH)*scale))
+			gapH = max(4, int(float64(gapH)*scale))
+		}
+
+		y := 142
 		for i, row := range rows {
+			accent := tokenProviderColor(row.Provider)
 			if row.Header {
 				if i > 0 {
-					d.line(14, y+1, width-29, 1, rule)
+					y += gapH
+					d.line(14, y-gapH/2, width-28, 1, track)
 				}
-				d.label(row.Name, 14, y+4, 260, 16, 11, 700, ink, 0)
-				d.label(compactTokenCount(row.Tokens), 282, y+3, 72, 17, 11, 700, ink, 2)
+				midY := y + headerH/2
+				nameC, valC := ink, ink
+				if row.Tokens == 0 {
+					nameC, valC = dim, dim
+				}
+				d.fill(14, midY-6, 3, 12, accent)
+				d.label(row.Name, 22, midY-9, 240, 18, 12, 700, nameC, 0)
+				d.label(compactTokenCount(row.Tokens), 270, midY-9, 86, 18, 12, 700, valC, 2)
+				y += headerH
 			} else {
-				d.label(row.Name, 24, y+3, 258, 16, 10, 400, muted, 0)
-				d.label(compactTokenCount(row.Tokens), 282, y+3, 72, 16, 10, 500, ink, 2)
+				midY := y + modelH/2
+				d.label(row.Name, 24, midY-8, 186, 16, 10, 400, muted, 0)
+				// Mini proportional bar relative to largest model.
+				const mbX, mbW, mbH = 216, 68, 4
+				d.fill(mbX, midY-2, mbW, mbH, track)
+				if maxModelTokens > 0 && row.Tokens > 0 {
+					fillW := max(2, int(math.Round(float64(mbW)*float64(row.Tokens)/float64(maxModelTokens))))
+					d.fill(mbX, midY-2, fillW, mbH, accent)
+				}
+				d.label(compactTokenCount(row.Tokens), 288, midY-8, 68, 16, 10, 600, ink, 2)
+				y += modelH
 			}
-			y += rowHeight
 		}
 	}
 
-	d.line(13, actionY-7, width-26, 2, ink)
+	d.line(14, actionY-7, width-28, 2, ink)
 	footer := fmt.Sprintf("%d models", tokenModelCount())
 	d.label(footer, 14, actionY-1, 82, 21, 10, 400, muted, 0)
 	paintDashboardButtons(d, drawButtons)
 }
 
 type tokenPanelRow struct {
-	Name   string
-	Tokens int64
-	Header bool
+	Provider string
+	Name     string
+	Tokens   int64
+	Header   bool
 }
 
 func tokenPanelRows() []tokenPanelRow {
 	rows := make([]tokenPanelRow, 0)
 	for _, provider := range monthlyTokens.Providers {
 		rows = append(rows, tokenPanelRow{
-			Name:   tokenProviderName(provider.Provider),
-			Tokens: provider.Tokens,
-			Header: true,
+			Provider: provider.Provider,
+			Name:     tokenProviderName(provider.Provider),
+			Tokens:   provider.Tokens,
+			Header:   true,
 		})
 		for _, model := range provider.Models {
-			rows = append(rows, tokenPanelRow{Name: model.Model, Tokens: model.Tokens})
+			rows = append(rows, tokenPanelRow{
+				Provider: provider.Provider,
+				Name:     model.Model,
+				Tokens:   model.Tokens,
+			})
 		}
 	}
 	return rows
@@ -529,24 +700,29 @@ func paintOthers(d painter, now time.Time) {
 		}
 	}
 
+	dim := dimColor()
 	y := 250
-	rowH := 34
+	todayRowH, laterRowH := 34, 30
 	if len(rows) > 6 {
-		rowH = 30
+		todayRowH, laterRowH = 30, 27
 	}
 	drawRows := func(label string, bucket []otherRow, clockTime bool) {
 		if len(bucket) == 0 {
 			return
 		}
-		d.label(label, 14, y, width-28, 16, 11, 700, muted, 0)
-		y += 20
+		rowH := todayRowH
+		headColor := muted
+		if !clockTime {
+			rowH = laterRowH
+			headColor = dim
+		}
+		d.label(label, 14, y, width-28, 15, 9, 700, headColor, 0)
+		y += 18
 		for _, row := range bucket {
 			d.line(14, y, width-28, 1, track)
 			q, ok := data[row.key]
 			clock := "—"
-			clockColor, clockWeight := muted, 400
 			if !row.reset.IsZero() {
-				clockColor, clockWeight = ink, 600
 				if clockTime {
 					clock = row.reset.Local().Format("3:04 PM")
 				} else {
@@ -554,19 +730,30 @@ func paintOthers(d painter, now time.Time) {
 				}
 			}
 			midY := y + rowH/2
-			d.label(clock, 14, midY-10, 56, 20, 11, clockWeight, clockColor, 0)
-			d.label(row.name, 76, midY-10, 144, 20, 11, 400, ink, 0)
-			d.meter(q, ok, 224, midY-3, 86, 6, muted, track, ink, now)
-			d.label(percent(q, ok), width-56, midY-10, 42, 20, 12, 650, ink, 2)
+			if clockTime {
+				clockColor, clockWeight := dim, 400
+				if !row.reset.IsZero() {
+					clockColor, clockWeight = ink, 600
+				}
+				d.label(clock, 14, midY-10, 56, 20, 11, clockWeight, clockColor, 0)
+				d.label(row.name, 76, midY-10, 144, 20, 11, 400, ink, 0)
+				d.meter(q, ok, 224, midY-3, 86, 6, muted, track, ink, now)
+				d.label(percent(q, ok), width-56, midY-10, 42, 20, 12, 650, ink, 2)
+			} else {
+				d.label(clock, 14, midY-9, 56, 18, 10, 400, dim, 0)
+				d.label(row.name, 76, midY-9, 144, 18, 10, 400, muted, 0)
+				d.meter(q, ok, 224, midY-2, 86, 4, dim, track, muted, now)
+				d.label(percent(q, ok), width-56, midY-9, 42, 18, 10, 400, muted, 2)
+			}
 			y += rowH
 		}
 	}
-	drawRows("Next resets today", soon, true)
+	drawRows("NEXT RESETS TODAY", soon, true)
 	if len(later) > 0 {
 		if len(soon) > 0 {
 			y += 18
 		}
-		drawRows("Later", later, false)
+		drawRows("LATER", later, false)
 	}
 }
 func paintHover(d painter, now time.Time) {
