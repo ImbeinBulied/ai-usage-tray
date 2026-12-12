@@ -15,7 +15,7 @@ class HoverTest(unittest.TestCase):
         root = tk.Tk(className="AI Usage Tray test")
         root.withdraw()
         self.addCleanup(root.destroy)
-        self.tray = widget.Tray(root, Path(directory.name) / "launcher.json")
+        self.tray = widget.Tray(root, Path(directory.name) / "launcher.json", 384, 376)
         self.addCleanup(self.tray.close)
         self.tray.motion = 1.0
         self.tray.show_preview()
