@@ -223,12 +223,13 @@ func runTray() {
 		}
 		startRefresh(true)
 
-		var tpsPoll <-chan time.Time
-		syncTPSPoll := func() {
-			if dashboardTPS {
-				tpsPoll = time.After(4 * time.Second)
+		dashboardOpen := false
+		var livePoll <-chan time.Time
+		syncLivePoll := func() {
+			if dashboardOpen && !dashboardHealth && !dashboardTokens {
+				livePoll = time.After(4 * time.Second)
 			} else {
-				tpsPoll = nil
+				livePoll = nil
 			}
 		}
 
@@ -246,7 +247,7 @@ func runTray() {
 				dashboardHealth = false
 				dashboardTokens = true
 				dashboardTPS = false
-				syncTPSPoll()
+				syncLivePoll()
 				widget.update("", time.Now())
 			case <-compact.ClickedCh:
 				widget.update("compact", time.Now())
@@ -254,7 +255,7 @@ func runTray() {
 				dashboardHealth = true
 				dashboardTokens = false
 				dashboardTPS = false
-				syncTPSPoll()
+				syncLivePoll()
 				widget.update("", time.Now())
 			case <-widgetDone:
 				widget = nil
@@ -267,19 +268,31 @@ func runTray() {
 				switch action {
 				case "refresh":
 					startRefresh(true)
+				case "dashboard-open":
+					dashboardOpen = true
+					if !dashboardHealth && !dashboardTokens {
+						now := time.Now()
+						loadLiveTPS(now)
+						loadMonthlyTokens(now)
+						widget.update("", now)
+					}
+					syncLivePoll()
+				case "dashboard-close":
+					dashboardOpen = false
+					syncLivePoll()
 				case "health":
 					dashboardHealth = !dashboardHealth
 					if dashboardHealth {
 						dashboardTokens = false
 						dashboardTPS = false
 					}
-					syncTPSPoll()
+					syncLivePoll()
 					widget.update("", time.Now())
 				case "show-health":
 					dashboardHealth = true
 					dashboardTokens = false
 					dashboardTPS = false
-					syncTPSPoll()
+					syncLivePoll()
 					widget.update("", time.Now())
 				case "tokens":
 					dashboardTokens = !dashboardTokens
@@ -287,13 +300,13 @@ func runTray() {
 						dashboardHealth = false
 						dashboardTPS = false
 					}
-					syncTPSPoll()
+					syncLivePoll()
 					widget.update("", time.Now())
 				case "show-tokens":
 					dashboardTokens = true
 					dashboardHealth = false
 					dashboardTPS = false
-					syncTPSPoll()
+					syncLivePoll()
 					widget.update("", time.Now())
 				case "tps":
 					dashboardTPS = !dashboardTPS
@@ -302,14 +315,14 @@ func runTray() {
 						dashboardTokens = false
 						loadLiveTPS(time.Now())
 					}
-					syncTPSPoll()
+					syncLivePoll()
 					widget.update("", time.Now())
 				case "show-tps":
 					dashboardTPS = true
 					dashboardHealth = false
 					dashboardTokens = false
 					loadLiveTPS(time.Now())
-					syncTPSPoll()
+					syncLivePoll()
 					widget.update("", time.Now())
 				case "quit":
 					widget.input.Close()
@@ -349,14 +362,15 @@ func runTray() {
 			case <-poll:
 				poll = nil
 				startRefresh(false)
-			case <-tpsPoll:
-				if dashboardTPS {
+			case <-livePoll:
+				if dashboardOpen && !dashboardHealth && !dashboardTokens {
 					now := time.Now()
 					loadLiveTPS(now)
+					loadMonthlyTokens(now)
 					widget.update("", now)
-					tpsPoll = time.After(4 * time.Second)
+					livePoll = time.After(4 * time.Second)
 				} else {
-					tpsPoll = nil
+					livePoll = nil
 				}
 			case <-clock.C:
 				now := time.Now()

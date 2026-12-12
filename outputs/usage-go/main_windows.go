@@ -543,8 +543,9 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 					repaint()
 				}
 				updatePill(now)
-				if dashboardOpen && dashboardTPS && now.Sub(liveTPS.UpdatedAt) >= 4*time.Second {
+				if dashboardOpen && !dashboardHealth && !dashboardTokens && now.Sub(liveTPS.UpdatedAt) >= 4*time.Second {
 					loadLiveTPS(now)
+					loadMonthlyTokens(now)
 					redrawn(dashboard)
 				}
 				if !now.Before(nextRefresh) {
