@@ -300,6 +300,7 @@ func finishRefresh() {
 	lastChecked = time.Now()
 	applyUsage(data, result, lastChecked)
 	loadMonthlyTokens(lastChecked)
+	loadLiveTPS(lastChecked)
 	recordProviderResult(allProviders, result, lastChecked)
 	var next [len(providers)]time.Time
 	if result.Success == [len(providers)]bool{true, true, true} {
@@ -372,17 +373,20 @@ func contextMenu() {
 	case 1:
 		dashboardHealth = false
 		dashboardTokens = false
+		dashboardTPS = false
 		showDashboard()
 	case 2:
 		startRefresh()
 	case 5:
 		dashboardHealth = true
 		dashboardTokens = false
+		dashboardTPS = false
 		showDashboard()
 		repaint()
 	case 6:
 		dashboardTokens = true
 		dashboardHealth = false
+		dashboardTPS = false
 		showDashboard()
 		repaint()
 	case 3:
@@ -489,19 +493,29 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 			x, y := int32(int16(lparam)), int32(int16(lparam>>16))
 			switch {
 
-			case inRect(x, y, rect{100, actionY, 154, actionY + 20}):
+			case inRect(x, y, rect{100, actionY, 152, actionY + 20}):
 				dashboardTokens = !dashboardTokens
 				if dashboardTokens {
 					dashboardHealth = false
+					dashboardTPS = false
 				}
 				redrawn(dashboard)
-			case inRect(x, y, rect{157, actionY, 221, actionY + 20}):
+			case inRect(x, y, rect{156, actionY, 200, actionY + 20}):
+				dashboardTPS = !dashboardTPS
+				if dashboardTPS {
+					dashboardHealth = false
+					dashboardTokens = false
+					loadLiveTPS(time.Now())
+				}
+				redrawn(dashboard)
+			case inRect(x, y, rect{204, actionY, 258, actionY + 20}):
 				dashboardHealth = !dashboardHealth
 				if dashboardHealth {
 					dashboardTokens = false
+					dashboardTPS = false
 				}
 				redrawn(dashboard)
-			case inRect(x, y, rect{width - 143, actionY, width - 13, actionY + 20}):
+			case inRect(x, y, rect{262, actionY, 356, actionY + 20}):
 				startRefresh()
 			}
 		}
@@ -625,6 +639,7 @@ func run() {
 	loadProviderHealth()
 	loadPacePlans()
 	loadMonthlyTokens(time.Now())
+	loadLiveTPS(time.Now())
 	loadUsageCache(data, time.Now())
 	instance := k("GetModuleHandleW", 0)
 	callback := syscall.NewCallback(wnd)

@@ -171,9 +171,10 @@ class Panel:
         self.canvas = tk.Canvas(self.window, bg=PAPER, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
         if interactive:
-            self.tokens = self.button("Tokens", 100, 54, lambda: action("tokens"), False)
-            self.health = self.button("Health", 157, 64, lambda: action("health"), False)
-            self.refresh = self.button("Refresh", 227, 130, lambda: action("refresh"), True)
+            self.tokens = self.button("Tokens", 100, 52, lambda: action("tokens"), False)
+            self.tps = self.button("TPS", 156, 44, lambda: action("tps"), False)
+            self.health = self.button("Health", 204, 54, lambda: action("health"), False)
+            self.refresh = self.button("Refresh", 262, 94, lambda: action("refresh"), True)
             self.window.bind("<Escape>", lambda _event: self.hide())
             self.window.bind("<F5>", lambda _event: action("refresh"))
             self.window.bind("<Map>", self.on_map)
@@ -728,6 +729,7 @@ class Tray:
             self.full.commands = frame["Full"]
             self.compact.commands = frame["Compact"]
             self.full.tokens.configure(text="Usage" if frame.get("TokensView") else "Tokens")
+            self.full.tps.configure(text="Usage" if frame.get("TPSView") else "TPS")
             self.full.health.configure(text="Usage" if frame.get("HealthView") else "Health")
             self.full.refresh.configure(state="disabled" if frame["Refreshing"] else "normal",
                                         text="Refreshing…" if frame["Refreshing"] else "Refresh")
