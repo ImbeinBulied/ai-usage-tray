@@ -92,9 +92,13 @@ func t3StateDBFile() string {
 }
 
 func openSQLiteReadOnly(path string) (*sql.DB, error) {
+	slashed := filepath.ToSlash(path)
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
 	u := url.URL{
 		Scheme:   "file",
-		Path:     filepath.ToSlash(path),
+		Path:     slashed,
 		RawQuery: "mode=ro&_pragma=busy_timeout(500)",
 	}
 	return sql.Open("sqlite", u.String())
