@@ -152,10 +152,11 @@ class X11:
 
 
 class Panel:
-    def __init__(self, tray, title, width, height, interactive):
+    def __init__(self, tray, title, width, height, interactive, zoom=1.0):
         self.tray = tray
         self.interactive = interactive
-        self.width, self.height = tray.px(width), tray.px(height)
+        self.zoom = zoom
+        self.width, self.height = self.px(width), self.px(height)
         self.commands = []
         self.rendered = None
         self.animation = None
@@ -279,13 +280,16 @@ class Panel:
 
         frame()
 
+    def px(self, value):
+        return self.tray.px(value * self.zoom)
+
     def render(self):
         if self.commands == self.rendered:
             return
         self.rendered = self.commands
         canvas = self.canvas
         canvas.delete("drawing")
-        px = self.tray.px
+        px = self.px
         for cmd in self.commands:
             x, y, w, h = (px(cmd[k]) for k in ("X", "Y", "W", "H"))
             ink = color(cmd["Color"])
@@ -293,12 +297,12 @@ class Panel:
                 canvas.create_rectangle(x, y, x + w, y + h, fill=ink, width=0, tags="drawing")
                 continue
             if cmd["Kind"] == "percent":
-                x += self.tray.font("Cambria", 30, 400).measure(cmd["Text"]) + px(1)
+                x += self.tray.font("Cambria", 30 * self.zoom, 400).measure(cmd["Text"]) + px(1)
                 y += px(23)
-                canvas.create_text(x, y, text="%", font=self.tray.font("Cambria", 13, 400),
+                canvas.create_text(x, y, text="%", font=self.tray.font("Cambria", 13 * self.zoom, 400),
                                    fill=ink, anchor="w", tags="drawing")
                 continue
-            font = self.tray.font(cmd["Face"], cmd["Size"], cmd["Weight"])
+            font = self.tray.font(cmd["Face"], cmd["Size"] * self.zoom, cmd["Weight"])
             text = cmd["Text"]
             if font.measure(text) > w:
                 while text and font.measure(text + "…") > w:
@@ -456,7 +460,9 @@ class Tray:
         self.canvas = tk.Canvas(root, bg=PAPER, highlightthickness=0, cursor="hand2", takefocus=True)
         self.canvas.pack(fill="both", expand=True)
         self.full = Panel(self, "AI Usage Tray", 370, 564, True)
-        self.compact = Panel(self, "AI Usage Tray preview", hover_width, hover_height, False)
+        # Keep the preview compact on scaled desktops without shrinking below 1:1.
+        preview_zoom = min(1.0, max(0.86, 1 / self.scale))
+        self.compact = Panel(self, "AI Usage Tray preview", hover_width, hover_height, False, zoom=preview_zoom)
         self.canvas.bind("<Enter>", self.enter_launcher)
         self.canvas.bind("<Leave>", self.leave_launcher)
         self.canvas.bind("<ButtonPress-1>", self.press_launcher)
