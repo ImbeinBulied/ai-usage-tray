@@ -26,6 +26,28 @@ var (
 	dashboardTokens bool
 )
 
+// Provider accents for the priority matrix. They stay subdued in light themes.
+func providerColor(i int) color {
+	if darkTheme {
+		switch i {
+		case 0:
+			return rgb(143, 184, 221)
+		case 1:
+			return rgb(143, 208, 168)
+		default:
+			return rgb(201, 169, 232)
+		}
+	}
+	switch i {
+	case 0:
+		return rgb(39, 84, 137)
+	case 1:
+		return rgb(39, 101, 59)
+	default:
+		return rgb(94, 54, 130)
+	}
+}
+
 func (d painter) label(s string, x, y, ww, hh, size, weight int, c color, align uintptr) {
 	d.text(s, x, y, ww, hh, size, weight, "Segoe UI Variable Text", c, align)
 }
@@ -153,26 +175,36 @@ func paintPriorityMatrix(d painter, now time.Time) {
 	colX := []int{84, 174, 264}
 
 	d.label("Window", labelX, 49, 66, 16, 10, 700, muted, 0)
+	d.line(labelX+66, 44, 1, 162, rule)
 	for i, c := range columns {
-		d.label(c.Name, colX[i], 45, colW, 17, 11, 700, ink, 0)
-		d.label(c.Period, colX[i], 59, colW, 14, 9, 400, muted, 0)
+		x := colX[i]
+		if i > 0 {
+			d.line(x-4, 44, 1, 162, rule)
+		}
+		d.label(c.Name, x, 45, colW, 17, 12, 700, ink, 2)
+		d.label(c.Period, x, 59, colW, 14, 10, 400, muted, 2)
 	}
-	d.line(labelX, 72, width-28, 1, rule)
+	d.line(labelX, 72, width-28, 1, ink)
 
 	for _, row := range []struct {
 		name string
 		y    int
+		rule int
 	}{
-		{"Remaining", 79},
-		{"Left today", 109},
-		{"Pace", 137},
-		{"Resets", 165},
+		{"Remaining", 78, 0},
+		{"Left today", 108, 104},
+		{"Pace", 136, 132},
+		{"Resets", 164, 158},
 	} {
-		d.label(row.name, labelX, row.y, 66, 16, 10, 700, muted, 0)
+		if row.rule > 0 {
+			d.line(labelX, row.rule, width-28, 1, rule)
+		}
+		d.label(row.name, labelX, row.y, 66, 18, 10, 700, muted, 0)
 	}
 
 	for i, c := range columns {
 		x := colX[i]
+		accent := providerColor(i)
 		q, ok := data[c.Key]
 		pc := ink
 		paceText, leftText := "—", "—"
@@ -180,16 +212,16 @@ func paintPriorityMatrix(d painter, now time.Time) {
 			paceText, pc = pacePresentation(q.Left, budget)
 			leftText = fmt.Sprintf("%.1f%%", max(0, q.Left-budget.afterToday))
 		}
-		d.label(percent(q, ok), x, 76, colW, 20, 16, 600, ink, 0)
-		d.meter(q, ok, x, 96, 80, 5, pc, track, ink, now)
-		d.label(leftText, x, 106, colW, 20, 15, 500, ink, 0)
-		d.label(paceText, x, 134, colW, 18, 11, 650, pc, 0)
+		d.label(percent(q, ok), x, 75, colW, 24, 20, 700, accent, 2)
+		d.meter(q, ok, x, 99, colW, 7, accent, track, ink, now)
+		d.label(leftText, x, 108, colW, 22, 15, 600, ink, 2)
+		d.label(paceText, x, 136, colW, 20, 11, 650, pc, 2)
 		if !q.Reset.IsZero() {
 			r := q.Reset.Local()
-			d.label(r.Format("Jan 2"), x, 162, colW, 16, 11, 600, ink, 0)
-			d.label(r.Format("3:04 PM"), x, 176, colW, 14, 9, 400, muted, 0)
+			d.label(r.Format("Jan 2"), x, 161, colW, 18, 11, 600, ink, 2)
+			d.label(r.Format("3:04 PM"), x, 176, colW, 15, 9, 400, muted, 2)
 		} else {
-			d.label("—", x, 162, colW, 16, 11, 400, muted, 0)
+			d.label("—", x, 161, colW, 18, 11, 400, muted, 2)
 		}
 	}
 }
