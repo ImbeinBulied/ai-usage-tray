@@ -22,7 +22,9 @@ peak-period transitions in a floating widget and, on Linux, a system tray.
 - Counts down DeepSeek peak and off-peak transitions for users who rely on
   scheduled pricing or availability.
 - Warns during the final ten minutes before a DeepSeek transition.
-- Sends deduplicated low-quota, over-pace, and provider-failure alerts.
+- Sends deduplicated low-quota and over-pace alerts, and provider-failure
+  alerts only after sustained failures (see [Alerts and provider
+  health](#alerts-and-provider-health)).
 - Provides a provider health panel with source, timestamps, errors, and retry
   status.
 - Shows current-month token totals by provider and model from T3's local usage
@@ -140,8 +142,11 @@ file.
 - The current Windows build refreshes all providers every minute.
 - Manual refresh checks every configured provider immediately and rescans new
   Codex session logs for monthly token totals.
-- Codex keeps a warm `codex app-server` process across refreshes and retries
-  once automatically if it closes unexpectedly.
+- Codex keeps a warm `codex app-server` process across refreshes. If the
+  app-server closes unexpectedly it is restarted and the check retried once.
+  Transient rate-limit errors — for example an upstream request that times
+  out — are also retried once after a short pause, reusing the same session;
+  the underlying error message is retained when a check ultimately fails.
 - Failed checks retry with increasing backoff.
 - Cached readings remain visible while a provider is temporarily unavailable.
 
@@ -159,6 +164,13 @@ Alerts use native desktop notifications. Duplicate alerts are suppressed for the
 same quota reset, the same pace day, or the same provider failure streak, with a
 15-minute cooldown per provider to prevent notification spam on brief glitches.
 Alert preferences and sent-alert state are stored locally.
+
+Provider-failure alerts have an additional sustained-failure requirement: they
+fire only after three consecutive failed checks (each check already retries
+once internally), so a single transient failure stays silent. The notification
+names the provider, shows the underlying error returned by the provider, and
+reports how many consecutive checks failed. The consecutive-failure count is
+recorded in the local provider health state alongside the latest error.
 
 Select **Health** in the dashboard to inspect all providers. The panel shows
 each provider's latest data source, last attempt, last success, next attempt,
