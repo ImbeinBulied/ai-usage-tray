@@ -65,18 +65,19 @@ func TestHealthPanelReportsProviderState(t *testing.T) {
 	}
 }
 
-func TestExtraTodayRendersInDashboardAndHover(t *testing.T) {
+func TestCarriedPaceAndAllowanceRenderInDashboardAndHover(t *testing.T) {
 	origData, origColumns, origPlans := data, columns, plans
 	t.Cleanup(func() {
 		data, columns, plans = origData, origColumns, origPlans
 	})
 
-	reset := time.Date(2027, 1, 10, 17, 0, 10, 0, time.UTC)
-	now := time.Date(2026, 12, 13, 5, 45, 0, 0, time.UTC)
-	plan := pacePlan{Reset: reset, Length: 31 * allocationDay, Day: 2, OpeningLeft: 97, PerDay: 97.0 / 29, LastLeft: 97, LastSeen: now}
-	data = quotas{"OpenCode Go/Monthly": {Left: 97, Reset: reset, Length: 31 * allocationDay, Plan: &plan}}
+	reset := time.Date(2026, 12, 20, 4, 21, 29, 0, time.UTC)
+	boundary := time.Date(2026, 12, 14, 4, 21, 29, 0, time.UTC)
+	now := boundary.Add(40 * time.Minute)
+	plan := pacePlan{Reset: reset, Length: 7 * allocationDay, Day: 1, OpeningLeft: 93, PerDay: 100.0 / 7, LastLeft: 93, LastSeen: boundary}
+	data = quotas{"Antigravity/Gemini/Weekly": {Left: 93, Reset: reset, Length: 7 * allocationDay, Plan: &plan}}
 	plans = map[string]pacePlan{}
-	columns = []column{{"OpenCode Go", "Monthly", "OpenCode Go/Monthly"}}
+	columns = []column{{"Gemini", "Weekly", "Antigravity/Gemini/Weekly"}}
 
 	for _, paint := range []func(painter, time.Time){
 		func(d painter, at time.Time) { paintDashboard(d, at, false) },
@@ -90,8 +91,11 @@ func TestExtraTodayRendersInDashboardAndHover(t *testing.T) {
 				text[command.Text] = true
 			}
 		}
-		if !text["+3.3"] && !text["+3.3%"] {
-			t.Errorf("headroom was not rendered (text: %v)", text)
+		if !text["7.3% under"] {
+			t.Errorf("carried surplus was not rendered as under pace (text: %v)", text)
+		}
+		if !text["14.3%"] && !text["14.3% today"] {
+			t.Errorf("full daily allowance was not rendered (text: %v)", text)
 		}
 	}
 }

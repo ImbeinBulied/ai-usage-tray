@@ -64,14 +64,6 @@ func dimColor() color {
 	return rgb(130, 122, 105)
 }
 
-// extraTodayLabel formats on-pace headroom compactly; empty when there is none.
-func extraTodayLabel(extra float64) string {
-	if extra <= 0.05 {
-		return ""
-	}
-	return fmt.Sprintf("+%.1f", extra)
-}
-
 func paceBadgeColors(left float64, budget dailyAllowance) (string, color, color) {
 	text, fg := compactPacePresentation(left, budget)
 	carryover, excess := budget.variance(left)
@@ -285,13 +277,12 @@ func paintPriorityMatrix(d painter, now time.Time) {
 		x := colX[i]
 		accent := providerColor(i)
 		q, ok := data[c.Key]
-		paceText, leftText, extraText := "—", "—", ""
+		paceText, leftText := "—", "—"
 		paceFg, paceBg := dim, color(0)
 		hasPace := false
 		if budget, yes := q.allowance(now); yes {
 			paceText, paceFg, paceBg = paceBadgeColors(q.Left, budget)
-			leftText = fmt.Sprintf("%.1f%%", max(0, q.Left-budget.afterToday))
-			extraText = extraTodayLabel(budget.extraToday)
+			leftText = fmt.Sprintf("%.1f%%", budget.leftToday(q.Left))
 			hasPace = true
 		}
 		number := "—"
@@ -303,12 +294,7 @@ func paintPriorityMatrix(d painter, now time.Time) {
 			d.percentSign(number, x, 83, accent)
 		}
 		d.meter(q, ok, x, 123, colW, 7, accent, track, ink, now)
-		if extraText != "" {
-			d.label(leftText, x, 145, 42, 20, 14, 700, ink, 0)
-			d.label(extraText, x+42, 148, 42, 16, 10, 700, under, 0)
-		} else {
-			d.label(leftText, x, 145, colW, 20, 15, 700, ink, 0)
-		}
+		d.label(leftText, x, 145, colW, 20, 15, 700, ink, 0)
 		if hasPace {
 			d.fill(x, 175, colW-4, 19, paceBg)
 			d.label(paceText, x+5, 175, colW-14, 19, 10, 700, paceFg, 0)
@@ -1204,13 +1190,8 @@ func paintHover(d painter, now time.Time) {
 			paceText, paceFg, paceBg := paceBadgeColors(q.Left, budget)
 			d.fill(x, 90, hColW-2, 18, paceBg)
 			d.label(paceText, x+4, 90, hColW-10, 18, 12, 700, paceFg, 0)
-			leftToday := fmt.Sprintf("%.1f%% today", max(0, q.Left-budget.afterToday))
-			extraW := 0
-			if extraText := extraTodayLabel(budget.extraToday); extraText != "" {
-				extraW = 38
-				d.label(extraText+"%", x+hColW-extraW, 110, extraW, 16, 10, 700, under, 0)
-			}
-			d.label(leftToday, x, 110, hColW-extraW, 16, 11, 400, dim, 0)
+			leftToday := fmt.Sprintf("%.1f%% today", budget.leftToday(q.Left))
+			d.label(leftToday, x, 110, hColW, 16, 11, 400, dim, 0)
 		} else {
 			d.label("—", x, 90, hColW, 18, 12, 400, dim, 0)
 		}

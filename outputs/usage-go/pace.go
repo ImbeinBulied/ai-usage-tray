@@ -10,23 +10,30 @@ import (
 const allocationDay = 24 * time.Hour
 
 type dailyAllowance struct {
-	beforeToday float64
-	afterToday  float64
-	perDay      float64
-	idealLeft   float64 // even-pace remainder at this point in the whole window
-	extraToday  float64 // spendable above today's budget while ending the day on pace
+	beforeToday float64 // balance at the start of today
+	afterToday  float64 // balance if exactly today's allowance is spent
+	perDay      float64 // today's allowance
+	carry       float64 // unspent allowance carried in from earlier days
 }
 
-// variance compares remaining quota with an even pace across the full billing
-// cycle, not just today's budget band. Today's band still drives the "left
-// today" figure and the meter marker, but a day is never enough time to call a
-// quota on pace: early in a window a modest surplus must read as under pace.
+// variance judges the verdict against the day's allowance. Carried surplus is
+// spent first: it shrinks the under-pace figure without touching today's
+// allowance, and only spending past both parts reads as over pace.
 func (a dailyAllowance) variance(left float64) (under, over float64) {
-	return max(0, left-a.idealLeft), max(0, a.idealLeft-left)
+	spent := max(0, a.beforeToday-left)
+	return max(0, a.carry-spent), max(0, spent-a.carry-a.perDay)
 }
 
-// cycleIdeal is the remainder an even pace would leave at now, measured from
-// the start of the allocation window to its reset.
+// leftToday is how much of today's allowance is still available. It does not
+// drop until the carried surplus has been used up.
+func (a dailyAllowance) leftToday(left float64) float64 {
+	spent := max(0, a.beforeToday-left)
+	return max(0, a.perDay-max(0, spent-a.carry))
+}
+
+// cycleIdeal is the remainder an even pace would leave at that moment,
+// measured from the start of the allocation window to its reset. It is used
+// to size the surplus carried into each day.
 func cycleIdeal(q quota, now time.Time) float64 {
 	if q.Length <= 0 || !q.Reset.After(now) {
 		return 100
@@ -39,26 +46,6 @@ func cycleIdeal(q quota, now time.Time) float64 {
 		return 0
 	}
 	return 100 * float64(remaining) / float64(q.Length)
-}
-
-// onPaceHeadroom is how much can be spent on top of today's budget and still
-// end the day on the even-pace line. It is a display of the surplus only: the
-// daily plan and its allowance are deliberately left unchanged.
-func onPaceHeadroom(q quota, now time.Time, left, afterToday float64) float64 {
-	day, _, ok := q.allocationBlock(now)
-	if !ok {
-		return 0
-	}
-	boundary := q.Reset.Add(-q.Length).Add(time.Duration(day+1) * allocationDay)
-	if boundary.After(q.Reset) {
-		boundary = q.Reset
-	}
-	if !boundary.After(now) {
-		return 0
-	}
-	spendable := max(0, left-cycleIdeal(q, boundary))
-	inBudget := max(0, left-afterToday)
-	return max(0, spendable-inBudget)
 }
 
 // A plan is tied to one provider window and one reset. LastLeft is the most
@@ -87,22 +74,22 @@ func (q quota) planAt(previous pacePlan, now time.Time) (pacePlan, bool) {
 	if !ok {
 		return pacePlan{}, false
 	}
+	perDay := 100 / float64(days)
 	if !previous.Reset.Equal(q.Reset) || previous.Length != q.Length || previous.Day > day || previous.LastSeen.IsZero() {
-		perDay := 100 / float64(days)
+		// Without a reading from the start of the day, the even-pace estimate is
+		// the baseline for how much has already been spent.
 		previous = pacePlan{Reset: q.Reset, Length: q.Length, Day: day, OpeningLeft: limit(100 - perDay*float64(day)), PerDay: perDay}
 	} else if day > previous.Day {
 		boundary := q.Reset.Add(-q.Length).Add(time.Duration(day) * allocationDay)
 		// Prefer the sample immediately before rollover. When the app was away
 		// from the boundary, the first available reading is the opening estimate.
-		// The remainder is always spread evenly over the days left, so following
-		// the daily target lands on zero at reset in every case.
 		openingLeft := q.Left
 		if age := boundary.Sub(previous.LastSeen); age >= 0 && age <= 2*time.Minute {
 			openingLeft = previous.LastLeft
 		}
 		previous.OpeningLeft = openingLeft
 		previous.Day = day
-		previous.PerDay = openingLeft / float64(days-day)
+		previous.PerDay = perDay
 	}
 	previous.LastLeft = q.Left
 	previous.LastSeen = now
@@ -127,13 +114,18 @@ func (q quota) allowance(now time.Time) (dailyAllowance, bool) {
 		return dailyAllowance{}, false
 	}
 	before := limit(plan.OpeningLeft)
-	after := limit(before - plan.PerDay)
+	days := int((q.Length + allocationDay - 1) / allocationDay)
+	perDay := 100 / float64(days)
+	after := limit(before - perDay)
+	// The surplus at the start of today is the allowance left over from earlier
+	// days. It is carried forward and spent before today's own allowance.
+	boundary := q.Reset.Add(-q.Length).Add(time.Duration(plan.Day) * allocationDay)
+	carry := max(0, before-cycleIdeal(q, boundary))
 	return dailyAllowance{
 		beforeToday: before,
 		afterToday:  after,
-		perDay:      plan.PerDay,
-		idealLeft:   cycleIdeal(q, now),
-		extraToday:  onPaceHeadroom(q, now, q.Left, after),
+		perDay:      perDay,
+		carry:       carry,
 	}, true
 }
 
