@@ -14,6 +14,7 @@ type dailyAllowance struct {
 	afterToday  float64
 	perDay      float64
 	idealLeft   float64 // even-pace remainder at this point in the whole window
+	extraToday  float64 // spendable above today's budget while ending the day on pace
 }
 
 // variance compares remaining quota with an even pace across the full billing
@@ -38,6 +39,26 @@ func cycleIdeal(q quota, now time.Time) float64 {
 		return 0
 	}
 	return 100 * float64(remaining) / float64(q.Length)
+}
+
+// onPaceHeadroom is how much can be spent on top of today's budget and still
+// end the day on the even-pace line. It is a display of the surplus only: the
+// daily plan and its allowance are deliberately left unchanged.
+func onPaceHeadroom(q quota, now time.Time, left, afterToday float64) float64 {
+	day, _, ok := q.allocationBlock(now)
+	if !ok {
+		return 0
+	}
+	boundary := q.Reset.Add(-q.Length).Add(time.Duration(day+1) * allocationDay)
+	if boundary.After(q.Reset) {
+		boundary = q.Reset
+	}
+	if !boundary.After(now) {
+		return 0
+	}
+	spendable := max(0, left-cycleIdeal(q, boundary))
+	inBudget := max(0, left-afterToday)
+	return max(0, spendable-inBudget)
 }
 
 // A plan is tied to one provider window and one reset. LastLeft is the most
@@ -106,11 +127,13 @@ func (q quota) allowance(now time.Time) (dailyAllowance, bool) {
 		return dailyAllowance{}, false
 	}
 	before := limit(plan.OpeningLeft)
+	after := limit(before - plan.PerDay)
 	return dailyAllowance{
 		beforeToday: before,
-		afterToday:  limit(before - plan.PerDay),
+		afterToday:  after,
 		perDay:      plan.PerDay,
 		idealLeft:   cycleIdeal(q, now),
+		extraToday:  onPaceHeadroom(q, now, q.Left, after),
 	}, true
 }
 

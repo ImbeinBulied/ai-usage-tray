@@ -65,6 +65,37 @@ func TestHealthPanelReportsProviderState(t *testing.T) {
 	}
 }
 
+func TestExtraTodayRendersInDashboardAndHover(t *testing.T) {
+	origData, origColumns, origPlans := data, columns, plans
+	t.Cleanup(func() {
+		data, columns, plans = origData, origColumns, origPlans
+	})
+
+	reset := time.Date(2027, 1, 10, 17, 0, 10, 0, time.UTC)
+	now := time.Date(2026, 12, 13, 5, 45, 0, 0, time.UTC)
+	plan := pacePlan{Reset: reset, Length: 31 * allocationDay, Day: 2, OpeningLeft: 97, PerDay: 97.0 / 29, LastLeft: 97, LastSeen: now}
+	data = quotas{"OpenCode Go/Monthly": {Left: 97, Reset: reset, Length: 31 * allocationDay, Plan: &plan}}
+	plans = map[string]pacePlan{}
+	columns = []column{{"OpenCode Go", "Monthly", "OpenCode Go/Monthly"}}
+
+	for _, paint := range []func(painter, time.Time){
+		func(d painter, at time.Time) { paintDashboard(d, at, false) },
+		paintHover,
+	} {
+		var commands []drawCommand
+		paint(painter{&commands}, now)
+		text := map[string]bool{}
+		for _, command := range commands {
+			if command.Kind == "text" {
+				text[command.Text] = true
+			}
+		}
+		if !text["+3.3"] && !text["+3.3%"] {
+			t.Errorf("headroom was not rendered (text: %v)", text)
+		}
+	}
+}
+
 func TestTokensPanelRendersProviderAndModelTotals(t *testing.T) {
 	originalTokens := monthlyTokens
 	originalView := dashboardTokens

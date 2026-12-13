@@ -414,6 +414,9 @@ func usageLabel(key string, q quota, now time.Time) string {
 	}
 	if budget, ok := q.allowance(now); ok {
 		label += fmt.Sprintf(" · %.1f%%/day", budget.perDay)
+		if extra := extraTodayLabel(budget.extraToday); extra != "" {
+			label += fmt.Sprintf(" · %s%% extra today", extra)
+		}
 		pace, _ := pacePresentation(q.Left, budget)
 		label += " · " + pace
 	}

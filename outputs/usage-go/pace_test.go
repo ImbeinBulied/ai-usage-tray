@@ -47,6 +47,53 @@ func TestPaceVerdictUsesFullBillingCycle(t *testing.T) {
 	}
 }
 
+func TestOnPaceHeadroomIsSpendableAboveTodaysBudget(t *testing.T) {
+	reset := time.Date(2027, 1, 10, 17, 0, 10, 0, time.UTC)
+	now := time.Date(2026, 12, 13, 5, 45, 0, 0, time.UTC)
+	plan := pacePlan{Reset: reset, Length: 31 * allocationDay, Day: 2, OpeningLeft: 97, PerDay: 97.0 / 29, LastLeft: 97, LastSeen: now}
+	q := quota{Left: 97, Reset: reset, Length: 31 * allocationDay, Plan: &plan}
+
+	budget, ok := q.allowance(now)
+	if !ok {
+		t.Fatal("expected an allowance for an active monthly window")
+	}
+	// The day ends 28 days before reset, where the even-pace line sits at 100*28/31.
+	want := budget.afterToday - 100*float64(28)/31
+	if math.Abs(budget.extraToday-want) > 1e-9 || budget.extraToday <= 0 {
+		t.Fatalf("expected %.2f%% headroom, got %.2f%%", want, budget.extraToday)
+	}
+	if label := extraTodayLabel(budget.extraToday); label != "+3.3" {
+		t.Fatalf("expected compact headroom label +3.3, got %q", label)
+	}
+	if after := extraTodayLabel(0.04); after != "" {
+		t.Fatalf("expected no label for negligible headroom, got %q", after)
+	}
+
+	// Spending the budget plus the headroom lands exactly on the line at day's end.
+	leftToday := max(0, q.Left-budget.afterToday)
+	if got := q.Left - leftToday - budget.extraToday; math.Abs(got-100*float64(28)/31) > 1e-9 {
+		t.Fatalf("budget + headroom should end the day on pace, got %.2f%% left", got)
+	}
+
+	for _, tc := range []struct {
+		name string
+		q    quota
+		now  time.Time
+	}{
+		{"over pace", quota{Left: 80, Reset: reset, Length: 31 * allocationDay}, now},
+		{"overspent today", quota{Left: 89, Reset: reset, Length: 31 * allocationDay, Plan: &plan}, now},
+		{"last day", quota{Left: 50, Reset: reset, Length: 31 * allocationDay}, reset.Add(-6 * time.Hour)},
+	} {
+		b, ok := tc.q.allowance(tc.now)
+		if !ok {
+			t.Fatalf("%s: expected an allowance", tc.name)
+		}
+		if math.Abs(b.extraToday) > 1e-9 {
+			t.Errorf("%s: expected no headroom, got %.2f%%", tc.name, b.extraToday)
+		}
+	}
+}
+
 func TestOpenCodeMonthlyWindowSpansCalendarDays(t *testing.T) {
 	cases := []struct {
 		reset time.Time
