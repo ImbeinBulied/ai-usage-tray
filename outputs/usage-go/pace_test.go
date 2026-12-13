@@ -58,6 +58,48 @@ func TestCarriedSurplusIsSpentBeforeDailyAllowance(t *testing.T) {
 	}
 }
 
+func TestSyntheticOpeningBelowLiveBalanceKeepsCarriedSurplus(t *testing.T) {
+	// Day 1 (second day) of a weekly window, 90% left against an even-pace
+	// ideal of 85.7% at the boundary: 4.3% banked from day 0.
+	reset := time.Date(2026, 12, 19, 4, 17, 17, 0, time.UTC)
+	now := time.Date(2026, 12, 13, 6, 40, 0, 0, time.UTC)
+	ideal := 100 - 100.0/7
+	stalePlan := pacePlan{Reset: reset, Length: 7 * allocationDay, Day: 1, OpeningLeft: ideal, PerDay: 100.0 / 7, LastLeft: 90, LastSeen: now.Add(-time.Minute)}
+
+	for _, tc := range []struct {
+		name      string
+		plan      *pacePlan
+		left      float64
+		before    float64
+		under     float64
+		leftToday float64
+	}{
+		{"no saved plan", nil, 90, 90, 90 - ideal, 100.0 / 7},
+		{"persisted synthetic plan", &stalePlan, 90, 90, 90 - ideal, 100.0 / 7},
+		{"below ideal unchanged", nil, 80, ideal, 0, 100.0/7 - (ideal - 80)},
+	} {
+		q := quota{Left: tc.left, Reset: reset, Length: 7 * allocationDay, Plan: tc.plan}
+		budget, ok := q.allowance(now)
+		if !ok {
+			t.Fatalf("%s: expected an allowance", tc.name)
+		}
+		if budget.beforeToday != tc.before {
+			t.Errorf("%s: expected opening %.4f, got %.4f", tc.name, tc.before, budget.beforeToday)
+		}
+		if under, over := budget.variance(tc.left); math.Abs(under-tc.under) > 1e-6 || over != 0 {
+			t.Errorf("%s: expected under=%.4f over=0, got under=%.4f over=%.4f", tc.name, tc.under, under, over)
+		}
+		if got := budget.leftToday(tc.left); math.Abs(got-tc.leftToday) > 1e-6 {
+			t.Errorf("%s: expected left today %.4f, got %.4f", tc.name, tc.leftToday, got)
+		}
+		if tc.left == 90 {
+			if label, _ := pacePresentation(tc.left, budget); label != "4.3% under pace" {
+				t.Errorf("%s: expected 4.3%% under pace, got %q", tc.name, label)
+			}
+		}
+	}
+}
+
 func TestMonthlyAllowanceIsTheEvenDailyRate(t *testing.T) {
 	reset := time.Date(2027, 1, 10, 17, 0, 10, 0, time.UTC)
 	now := time.Date(2026, 12, 13, 5, 45, 0, 0, time.UTC)

@@ -77,8 +77,10 @@ func (q quota) planAt(previous pacePlan, now time.Time) (pacePlan, bool) {
 	perDay := 100 / float64(days)
 	if !previous.Reset.Equal(q.Reset) || previous.Length != q.Length || previous.Day > day || previous.LastSeen.IsZero() {
 		// Without a reading from the start of the day, the even-pace estimate is
-		// the baseline for how much has already been spent.
-		previous = pacePlan{Reset: q.Reset, Length: q.Length, Day: day, OpeningLeft: limit(100 - perDay*float64(day)), PerDay: perDay}
+		// the baseline for how much has already been spent. Never seed it below
+		// the live balance: a balance above the estimate is carried surplus,
+		// which variance()'s spent clamp would otherwise discard as "on pace".
+		previous = pacePlan{Reset: q.Reset, Length: q.Length, Day: day, OpeningLeft: limit(max(100-perDay*float64(day), q.Left)), PerDay: perDay}
 	} else if day > previous.Day {
 		boundary := q.Reset.Add(-q.Length).Add(time.Duration(day) * allocationDay)
 		// Prefer the sample immediately before rollover. When the app was away
@@ -90,6 +92,9 @@ func (q quota) planAt(previous pacePlan, now time.Time) (pacePlan, bool) {
 		previous.OpeningLeft = openingLeft
 		previous.Day = day
 		previous.PerDay = perDay
+	} else if previous.OpeningLeft < q.Left {
+		// Self-heal plans seeded with the bare estimate before this fix.
+		previous.OpeningLeft = q.Left
 	}
 	previous.LastLeft = q.Left
 	previous.LastSeen = now
