@@ -73,8 +73,8 @@ func TestCodexWaitSurfacesRPCErrorAsSameSessionRetry(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "failed to fetch codex rate limits") {
 		t.Fatalf("expected the RPC error message to be surfaced, got %v", err)
 	}
-	if !strings.HasPrefix(err.Error(), "Codex limits unavailable: ") {
-		t.Fatalf("expected generic prefix before the RPC message, got %q", err.Error())
+	if strings.HasPrefix(err.Error(), "Codex limits unavailable") {
+		t.Fatalf("expected the RPC message without the duplicated generic prefix, got %q", err.Error())
 	}
 }
 

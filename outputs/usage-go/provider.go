@@ -226,11 +226,13 @@ const (
 )
 
 func codexRPCError(code int, message string) error {
+	// No "Codex limits unavailable" prefix: alert titles and health rows
+	// already name the provider, so surface the server message as-is.
 	message = strings.Join(strings.Fields(message), " ")
 	if message == "" {
-		return fmt.Errorf("Codex limits unavailable (code %d)", code)
+		return fmt.Errorf("Codex RPC error (code %d)", code)
 	}
-	return fmt.Errorf("Codex limits unavailable: %s", message)
+	return errors.New(message)
 }
 
 func (s *codexSession) waitRateLimitsLocked(reqID int, timer *time.Timer) (quotas, codexRetry, error) {
