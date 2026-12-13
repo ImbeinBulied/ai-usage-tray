@@ -13,20 +13,41 @@ type dailyAllowance struct {
 	beforeToday float64
 	afterToday  float64
 	perDay      float64
+	idealLeft   float64 // even-pace remainder at this point in the whole window
 }
 
+// variance compares remaining quota with an even pace across the full billing
+// cycle, not just today's budget band. Today's band still drives the "left
+// today" figure and the meter marker, but a day is never enough time to call a
+// quota on pace: early in a window a modest surplus must read as under pace.
 func (a dailyAllowance) variance(left float64) (under, over float64) {
-	return max(0, left-a.beforeToday), max(0, a.afterToday-left)
+	return max(0, left-a.idealLeft), max(0, a.idealLeft-left)
+}
+
+// cycleIdeal is the remainder an even pace would leave at now, measured from
+// the start of the allocation window to its reset.
+func cycleIdeal(q quota, now time.Time) float64 {
+	if q.Length <= 0 || !q.Reset.After(now) {
+		return 100
+	}
+	remaining := q.Reset.Sub(now)
+	if remaining >= q.Length {
+		return 100
+	}
+	if remaining <= 0 {
+		return 0
+	}
+	return 100 * float64(remaining) / float64(q.Length)
 }
 
 // A plan is tied to one provider window and one reset. LastLeft is the most
 // recent live sample, used to locate the next day's opening balance.
 type pacePlan struct {
-	Reset                          time.Time
-	Length                         time.Duration
-	Day                            int
-	OpeningLeft, PerDay, LastLeft  float64
-	LastSeen                       time.Time
+	Reset                         time.Time
+	Length                        time.Duration
+	Day                           int
+	OpeningLeft, PerDay, LastLeft float64
+	LastSeen                      time.Time
 }
 
 func (q quota) allocationBlock(now time.Time) (day, days int, ok bool) {
@@ -85,7 +106,12 @@ func (q quota) allowance(now time.Time) (dailyAllowance, bool) {
 		return dailyAllowance{}, false
 	}
 	before := limit(plan.OpeningLeft)
-	return dailyAllowance{beforeToday: before, afterToday: limit(before - plan.PerDay), perDay: plan.PerDay}, true
+	return dailyAllowance{
+		beforeToday: before,
+		afterToday:  limit(before - plan.PerDay),
+		perDay:      plan.PerDay,
+		idealLeft:   cycleIdeal(q, now),
+	}, true
 }
 
 var plans = map[string]pacePlan{}
