@@ -130,7 +130,9 @@ func quotaAlerts(settings alertPreferences, current quotas, now time.Time, sent 
 		overPace := 0.0
 		if settings.Pace {
 			if budget, ok := q.allowance(now); ok {
-				overPace = max(0, budget.afterToday+budget.carry-q.Left)
+				// Spending past today's allowance only counts after any carried
+				// surplus has been used up.
+				overPace = max(0, budget.afterToday-budget.carry-q.Left)
 			}
 		}
 		if !low && overPace < 0.5 {

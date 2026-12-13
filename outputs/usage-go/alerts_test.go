@@ -48,6 +48,28 @@ func TestQuotaAlertsCanWarnAboutPaceWithoutLowQuota(t *testing.T) {
 	}
 }
 
+func TestPaceAlertRespectsCarriedSurplus(t *testing.T) {
+	now := time.Date(2026, 12, 13, 6, 30, 0, 0, time.UTC)
+	reset := now.Add(24 * time.Hour)
+	settings := alertPreferences{Enabled: true, LowQuotaPercent: 20, Pace: true}
+
+	// Nearly a week of unused quota is carried in; spending a little today is
+	// still well within the carried surplus, so no over-pace alert is due.
+	plan := pacePlan{Reset: reset, Length: 7 * allocationDay, Day: 6, OpeningLeft: 94, PerDay: 100.0 / 7, LastLeft: 93, LastSeen: now}
+	current := quotas{"OpenCode Go/Weekly": {Left: 93, Reset: reset, Length: 7 * allocationDay, Plan: &plan}}
+	if got := quotaAlerts(settings, current, now, map[string]time.Time{}); len(got) != 0 {
+		t.Fatalf("carried surplus must not raise an over-pace alert, got %+v", got)
+	}
+
+	// On an early day with a small carry, spending past both parts does alert.
+	earlyReset := now.Add(5 * allocationDay)
+	early := pacePlan{Reset: earlyReset, Length: 7 * allocationDay, Day: 2, OpeningLeft: 93, PerDay: 100.0 / 7, LastLeft: 93, LastSeen: now}
+	current = quotas{"OpenCode Go/Weekly": {Left: 50, Reset: earlyReset, Length: 7 * allocationDay, Plan: &early}}
+	if got := quotaAlerts(settings, current, now, map[string]time.Time{}); len(got) != 1 {
+		t.Fatalf("expected an over-pace alert past the carried surplus, got %+v", got)
+	}
+}
+
 func TestDisabledAlertsProduceNothing(t *testing.T) {
 	now := time.Now()
 	settings := alertPreferences{Enabled: false, LowQuotaPercent: 30, Pace: true, ProviderErrors: true}
