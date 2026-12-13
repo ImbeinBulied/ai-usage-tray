@@ -10,12 +10,13 @@ import (
 )
 
 type providerHealth struct {
-	LastAttempt time.Time `json:"lastAttempt"`
-	LastSuccess time.Time `json:"lastSuccess"`
-	LastError   string    `json:"lastError"`
-	Source      string    `json:"source"`
-	NextAttempt time.Time `json:"nextAttempt"`
-	Checking    bool      `json:"-"`
+	LastAttempt         time.Time `json:"lastAttempt"`
+	LastSuccess         time.Time `json:"lastSuccess"`
+	LastError           string    `json:"lastError"`
+	ConsecutiveFailures int       `json:"consecutiveFailures"`
+	Source              string    `json:"source"`
+	NextAttempt         time.Time `json:"nextAttempt"`
+	Checking            bool      `json:"-"`
 }
 
 type healthStore struct {
@@ -96,9 +97,11 @@ func recordProviderResult(selected refreshSelection, result refreshResult, now t
 		if result.Success[i] {
 			health.LastSuccess = now
 			health.LastError = ""
+			health.ConsecutiveFailures = 0
 			health.Source = providerSource(result.Data, provider.name)
 		} else {
 			health.LastError = result.Errors[i]
+			health.ConsecutiveFailures++
 			health.Source = "Cached"
 		}
 	}

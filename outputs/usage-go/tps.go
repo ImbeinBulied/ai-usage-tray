@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"io/fs"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -18,6 +20,13 @@ import (
 const (
 	tpsRollingWindow = 20
 	tpsMinOutput     = 20
+	// liveCacheWindow bounds the live cache-hit figure: only turns/steps from
+	// the trailing window count, so it tracks current sessions instead of
+	// being pinned by month-to-date totals.
+	liveCacheWindow = 24 * time.Hour
+	// openCodeLiveScanLimit covers a full day of OpenCode assistant steps
+	// (the cache window needs far more rows than the TPS rolling window).
+	openCodeLiveScanLimit = 3000
 )
 
 type tpsSample struct {
@@ -56,6 +65,38 @@ type liveSpeedSummary struct {
 }
 
 var liveTPS liveSpeedSummary
+
+// liveCacheSample is one turn/step's input-token breakdown, normalized to
+// the disjoint fields of tokenUsageTotals (uncached + cached + creation).
+type liveCacheSample struct {
+	Provider string
+	Model    string
+	Totals   tokenUsageTotals
+	At       time.Time
+}
+
+type liveCacheSummary struct {
+	Available bool
+	UpdatedAt time.Time
+	Totals    tokenUsageTotals
+	Samples   int
+}
+
+var liveCache liveCacheSummary
+
+// totalInputCacheTotals normalizes sources whose input count already
+// includes the cached subset (Codex, T3 turns): uncached is the remainder.
+func totalInputCacheTotals(input, cached, creation int64) tokenUsageTotals {
+	uncached := input - cached - creation
+	if uncached < 0 {
+		uncached = 0
+	}
+	return tokenUsageTotals{
+		UncachedInputTokens: uncached,
+		CachedInputTokens:   cached,
+		CacheCreationTokens: creation,
+	}
+}
 
 func openCodeDBFile() string {
 	home, err := os.UserHomeDir()
@@ -106,19 +147,50 @@ func openSQLiteReadOnly(path string) (*sql.DB, error) {
 
 func loadLiveTPS(now time.Time) {
 	var all []tpsSample
+	var cacheSamples []liveCacheSample
 	if dbPath := openCodeDBFile(); dbPath != "" {
-		all = append(all, scanOpenCodeTPS(dbPath, 400)...)
+		tps, cache := scanOpenCodeTPS(dbPath, openCodeLiveScanLimit)
+		all = append(all, tps...)
+		cacheSamples = append(cacheSamples, cache...)
 	}
 	if dir := codexSessionsDir(); dir != "" {
-		all = append(all, scanCodexTPS(dir, 40)...)
+		tps, cache := scanCodexTPS(dir, 40)
+		all = append(all, tps...)
+		cacheSamples = append(cacheSamples, cache...)
 	}
 	if t3Path := t3StateDBFile(); t3Path != "" {
-		all = append(all, scanAntigravityTPS(t3Path, 200)...)
+		tps, cache := scanAntigravityTPS(t3Path, 200)
+		all = append(all, tps...)
+		cacheSamples = append(cacheSamples, cache...)
+	}
+	if len(cacheSamples) > 0 {
+		liveCache = aggregateLiveCache(cacheSamples, now)
 	}
 	if len(all) == 0 {
 		return
 	}
 	liveTPS = aggregateLiveTPS(all, now)
+}
+
+func aggregateLiveCache(samples []liveCacheSample, now time.Time) liveCacheSummary {
+	cutoff := now.Add(-liveCacheWindow)
+	var totals tokenUsageTotals
+	count := 0
+	for _, s := range samples {
+		if s.At.IsZero() || s.At.Before(cutoff) || s.Totals.inputTotal() <= 0 {
+			continue
+		}
+		totals.UncachedInputTokens += s.Totals.UncachedInputTokens
+		totals.CachedInputTokens += s.Totals.CachedInputTokens
+		totals.CacheCreationTokens += s.Totals.CacheCreationTokens
+		count++
+	}
+	return liveCacheSummary{
+		Available: totals.inputTotal() > 0,
+		UpdatedAt: now,
+		Totals:    totals,
+		Samples:   count,
+	}
 }
 
 type openCodeMessageData struct {
@@ -135,23 +207,31 @@ type openCodeMessageData struct {
 	Tokens *struct {
 		Output    int64 `json:"output"`
 		Reasoning int64 `json:"reasoning"`
+		// OpenCode's input count excludes cache reads/writes; the three
+		// fields are disjoint (unlike Codex/T3 totals).
+		Input int64 `json:"input"`
+		Cache *struct {
+			Read  int64 `json:"read"`
+			Write int64 `json:"write"`
+		} `json:"cache"`
 	} `json:"tokens"`
 }
 
-func scanOpenCodeTPS(dbPath string, limit int) []tpsSample {
+func scanOpenCodeTPS(dbPath string, limit int) ([]tpsSample, []liveCacheSample) {
 	db, err := openSQLiteReadOnly(dbPath)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	defer db.Close()
 
 	rows, err := db.Query(`SELECT data FROM session_message WHERE type='assistant' ORDER BY rowid DESC LIMIT ?`, limit)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	defer rows.Close()
 
 	var out []tpsSample
+	var cacheOut []liveCacheSample
 	for rows.Next() {
 		var raw string
 		if rows.Scan(&raw) != nil {
@@ -162,6 +242,22 @@ func scanOpenCodeTPS(dbPath string, limit int) []tpsSample {
 			continue
 		}
 		model := strings.TrimSpace(msg.Model.ID)
+		var cacheRead, cacheWrite int64
+		if msg.Tokens.Cache != nil {
+			cacheRead, cacheWrite = msg.Tokens.Cache.Read, msg.Tokens.Cache.Write
+		}
+		if model != "" && msg.Time.Created > 0 && msg.Tokens.Input+cacheRead+cacheWrite > 0 {
+			cacheOut = append(cacheOut, liveCacheSample{
+				Provider: "opencode",
+				Model:    model,
+				Totals: tokenUsageTotals{
+					UncachedInputTokens: msg.Tokens.Input,
+					CachedInputTokens:   cacheRead,
+					CacheCreationTokens: cacheWrite,
+				},
+				At: time.UnixMilli(msg.Time.Created),
+			})
+		}
 		tokens := msg.Tokens.Output + msg.Tokens.Reasoning
 		ft, st, cr := msg.Time.FirstToken, msg.Time.Streamed, msg.Time.Created
 		if model == "" || tokens < tpsMinOutput || ft <= 0 || st <= ft {
@@ -185,16 +281,17 @@ func scanOpenCodeTPS(dbPath string, limit int) []tpsSample {
 			Kind:      "decode",
 		})
 	}
-	return out
+	return out, cacheOut
 }
 
-func scanCodexTPS(dir string, maxFiles int) []tpsSample {
+func scanCodexTPS(dir string, maxFiles int) ([]tpsSample, []liveCacheSample) {
 	if dir == "" {
-		return nil
+		return nil, nil
 	}
 	type fileEntry struct {
 		path    string
 		modTime time.Time
+		size    int64
 	}
 	var files []fileEntry
 	_ = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
@@ -202,7 +299,7 @@ func scanCodexTPS(dir string, maxFiles int) []tpsSample {
 			return nil
 		}
 		if info, statErr := entry.Info(); statErr == nil {
-			files = append(files, fileEntry{path: path, modTime: info.ModTime()})
+			files = append(files, fileEntry{path: path, modTime: info.ModTime(), size: info.Size()})
 		}
 		return nil
 	})
@@ -213,30 +310,77 @@ func scanCodexTPS(dir string, maxFiles int) []tpsSample {
 		files = files[:maxFiles]
 	}
 
+	// Session files are append-only and repeat scans (every refresh and
+	// every 4s while the dashboard is open) otherwise reparse all of them.
+	// Reuse samples for files whose size and modtime are unchanged.
 	var out []tpsSample
+	var cacheOut []liveCacheSample
+	keep := make(map[string]bool, len(files))
 	for _, f := range files {
-		out = append(out, scanCodexTPSFile(f.path)...)
+		keep[f.path] = true
+		codexTPSCache.Lock()
+		entry, hit := codexTPSCache.entries[f.path]
+		codexTPSCache.Unlock()
+		if !hit || entry.size != f.size || !entry.modTime.Equal(f.modTime) {
+			tps, cache := scanCodexTPSFile(f.path)
+			entry = codexTPSCacheEntry{size: f.size, modTime: f.modTime, tps: tps, cache: cache}
+			codexTPSCache.Lock()
+			codexTPSCache.entries[f.path] = entry
+			codexTPSCache.Unlock()
+		}
+		out = append(out, entry.tps...)
+		cacheOut = append(cacheOut, entry.cache...)
 	}
-	return out
+	codexTPSCache.Lock()
+	for path := range codexTPSCache.entries {
+		if !keep[path] {
+			delete(codexTPSCache.entries, path)
+		}
+	}
+	codexTPSCache.Unlock()
+	return out, cacheOut
 }
 
-func scanCodexTPSFile(path string) []tpsSample {
+type codexTPSCacheEntry struct {
+	size    int64
+	modTime time.Time
+	tps     []tpsSample
+	cache   []liveCacheSample
+}
+
+var codexTPSCache = struct {
+	sync.Mutex
+	entries map[string]codexTPSCacheEntry
+}{entries: map[string]codexTPSCacheEntry{}}
+
+// codexLineMayMatter reports whether a session line can affect TPS/cache
+// state (model, step start, token counts). Most lines are tool traffic;
+// skipping their JSON decode keeps repeat scans cheap.
+func codexLineMayMatter(line []byte) bool {
+	return bytes.Contains(line, []byte("turn_context")) ||
+		bytes.Contains(line, []byte("task_started")) ||
+		bytes.Contains(line, []byte("token_count")) ||
+		bytes.Contains(line, []byte("call_output"))
+}
+
+func scanCodexTPSFile(path string) ([]tpsSample, []liveCacheSample) {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	defer file.Close()
 
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	var out []tpsSample
+	var cacheOut []liveCacheSample
 	model := ""
 	var stepStart time.Time
 	var prevTotal *codexTokenUsage
 
 	for scanner.Scan() {
 		line := scanner.Bytes()
-		if len(line) == 0 {
+		if len(line) == 0 || !codexLineMayMatter(line) {
 			continue
 		}
 		var record codexSessionLine
@@ -281,6 +425,17 @@ func scanCodexTPSFile(path string) []tpsSample {
 					copied := *event.Info.TotalTokenUsage
 					prevTotal = &copied
 				}
+				if model != "" && event.Info.LastTokenUsage != nil {
+					last := event.Info.LastTokenUsage
+					if last.InputTokens+last.CachedInputTokens+last.CacheWriteInputTokens > 0 {
+						cacheOut = append(cacheOut, liveCacheSample{
+							Provider: "codex",
+							Model:    model,
+							Totals:   totalInputCacheTotals(last.InputTokens, last.CachedInputTokens, last.CacheWriteInputTokens),
+							At:       ts,
+						})
+					}
+				}
 				if model == "" || stepStart.IsZero() || event.Info.LastTokenUsage == nil {
 					stepStart = ts
 					continue
@@ -306,22 +461,25 @@ func scanCodexTPSFile(path string) []tpsSample {
 			}
 		}
 	}
-	return out
+	return out, cacheOut
 }
 
 type t3TurnPayload struct {
 	Model          string `json:"model"`
 	TurnTokenUsage *struct {
-		OutputTokens    int64    `json:"outputTokens"`
-		ReasoningTokens int64    `json:"reasoningTokens"`
-		Models          []string `json:"models"`
+		InputTokens       int64    `json:"inputTokens"`
+		CachedInputTokens int64    `json:"cachedInputTokens"`
+		CacheCreation     int64    `json:"cacheCreationTokens"`
+		OutputTokens      int64    `json:"outputTokens"`
+		ReasoningTokens   int64    `json:"reasoningTokens"`
+		Models            []string `json:"models"`
 	} `json:"turnTokenUsage"`
 }
 
-func scanAntigravityTPS(dbPath string, limit int) []tpsSample {
+func scanAntigravityTPS(dbPath string, limit int) ([]tpsSample, []liveCacheSample) {
 	db, err := openSQLiteReadOnly(dbPath)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	defer db.Close()
 
@@ -330,11 +488,12 @@ func scanAntigravityTPS(dbPath string, limit int) []tpsSample {
 		limit,
 	)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	defer rows.Close()
 
 	var out []tpsSample
+	var cacheOut []liveCacheSample
 	for rows.Next() {
 		var startedStr, completedStr, raw sql.NullString
 		if rows.Scan(&startedStr, &completedStr, &raw) != nil || !startedStr.Valid || !completedStr.Valid || !raw.Valid {
@@ -353,6 +512,15 @@ func scanAntigravityTPS(dbPath string, limit int) []tpsSample {
 		if model == "" && len(payload.TurnTokenUsage.Models) > 0 {
 			model = strings.TrimSpace(payload.TurnTokenUsage.Models[0])
 		}
+		usage := payload.TurnTokenUsage
+		if usage.InputTokens+usage.CachedInputTokens+usage.CacheCreation > 0 {
+			cacheOut = append(cacheOut, liveCacheSample{
+				Provider: "antigravity",
+				Model:    model,
+				Totals:   totalInputCacheTotals(usage.InputTokens, usage.CachedInputTokens, usage.CacheCreation),
+				At:       completed,
+			})
+		}
 		tokens := payload.TurnTokenUsage.OutputTokens + payload.TurnTokenUsage.ReasoningTokens
 		dur := completed.Sub(started).Seconds()
 		if model == "" || tokens < tpsMinOutput || dur < 0.3 || dur > 300 {
@@ -368,7 +536,7 @@ func scanAntigravityTPS(dbPath string, limit int) []tpsSample {
 			Kind:      "turn",
 		})
 	}
-	return out
+	return out, cacheOut
 }
 
 func medianFloat(vals []float64) float64 {

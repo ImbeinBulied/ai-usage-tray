@@ -387,6 +387,7 @@ func contextMenu() {
 		dashboardTokens = true
 		dashboardHealth = false
 		dashboardTPS = false
+		loadLiveTPS(time.Now())
 		showDashboard()
 		repaint()
 	case 3:
@@ -498,6 +499,7 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 				if dashboardTokens {
 					dashboardHealth = false
 					dashboardTPS = false
+					loadLiveTPS(time.Now())
 				}
 				redrawn(dashboard)
 			case inRect(x, y, rect{156, actionY, 200, actionY + 20}):

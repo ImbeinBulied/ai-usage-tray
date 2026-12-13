@@ -25,6 +25,27 @@ func latestAntigravityToken(root, name string) string {
 	return latest
 }
 
+// antigravitySavedAccessToken returns the access token stored in T3's
+// antigravity-oauth-token file while it is still valid. The file is also
+// handed to the agy CLI, but the CLI's quota call takes most of a refresh
+// while the direct quota API answers in about a second with this token.
+func antigravitySavedAccessToken(path string, now time.Time) string {
+	var stored struct {
+		Token struct {
+			AccessToken string `json:"access_token"`
+			Expiry      string `json:"expiry"`
+		} `json:"token"`
+	}
+	if readJSON(path, &stored) != nil || stored.Token.AccessToken == "" {
+		return ""
+	}
+	expiry, err := time.Parse(time.RFC3339Nano, stored.Token.Expiry)
+	if err != nil || !now.Add(time.Minute).Before(expiry) {
+		return ""
+	}
+	return stored.Token.AccessToken
+}
+
 func antigravityCLI(tokenPath string) (quotas, error) {
 	binary := os.Getenv("ANTIGRAVITY_USAGE_BIN")
 	if binary == "" {

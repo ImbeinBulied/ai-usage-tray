@@ -79,29 +79,47 @@ func TestDisabledAlertsProduceNothing(t *testing.T) {
 	}
 }
 
-func TestProviderAlertsAreDeduplicatedAcrossRetries(t *testing.T) {
+func TestProviderAlertsRequireSustainedFailuresAndDeduplicate(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	settings := alertPreferences{Enabled: true, ProviderErrors: true}
 	result := refreshResult{}
-	result.Errors[0] = "Codex limits unavailable"
+	result.Errors[0] = "Codex limits unavailable: failed to fetch codex rate limits"
 	var health [len(providers)]providerHealth
 	health[0].LastSuccess = now.Add(-time.Hour)
 	sent := map[string]time.Time{}
 
+	// Isolated transient failures must not alert.
+	for failures := 1; failures < providerAlertMinConsecutiveFailures; failures++ {
+		health[0].ConsecutiveFailures = failures
+		if alerts := providerAlerts(settings, result, health, now, sent); len(alerts) != 0 {
+			t.Fatalf("expected no alert after %d consecutive failure(s), got %+v", failures, alerts)
+		}
+	}
+
+	health[0].ConsecutiveFailures = providerAlertMinConsecutiveFailures
 	first := providerAlerts(settings, result, health, now, sent)
 	if len(first) != 1 {
-		t.Fatalf("expected one provider alert, got %+v", first)
+		t.Fatalf("expected one provider alert at %d consecutive failures, got %+v", providerAlertMinConsecutiveFailures, first)
+	}
+	if first[0].Body == result.Errors[0] || first[0].Body == "" {
+		t.Fatalf("expected alert body to add context to the error, got %q", first[0].Body)
 	}
 	if second := providerAlerts(settings, result, health, now.Add(time.Minute), sent); len(second) != 0 {
 		t.Fatalf("expected retry alert to be suppressed, got %+v", second)
 	}
 
+	// A lone failure after a recovery must not re-arm an alert, even after
+	// the cooldown: the failure counter resets on success.
 	health[0].LastSuccess = now.Add(time.Minute)
-	if flapping := providerAlerts(settings, result, health, now.Add(2*time.Minute), sent); len(flapping) != 0 {
-		t.Fatalf("expected flapping alert within cooldown to be suppressed, got %+v", flapping)
+	health[0].ConsecutiveFailures = 1
+	if flapping := providerAlerts(settings, result, health, now.Add(16*time.Minute), sent); len(flapping) != 0 {
+		t.Fatalf("expected isolated post-recovery failure to not alert, got %+v", flapping)
 	}
-	if next := providerAlerts(settings, result, health, now.Add(16*time.Minute), sent); len(next) != 1 {
-		t.Fatalf("expected a new alert after recovery and cooldown, got %+v", next)
+
+	// A new sustained outage after recovery alerts again.
+	health[0].ConsecutiveFailures = providerAlertMinConsecutiveFailures
+	if next := providerAlerts(settings, result, health, now.Add(17*time.Minute), sent); len(next) != 1 {
+		t.Fatalf("expected a new alert for a new sustained outage, got %+v", next)
 	}
 }
 

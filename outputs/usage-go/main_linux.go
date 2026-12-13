@@ -299,6 +299,7 @@ func runTray() {
 					if dashboardTokens {
 						dashboardHealth = false
 						dashboardTPS = false
+						loadLiveTPS(time.Now())
 					}
 					syncLivePoll()
 					widget.update("", time.Now())
@@ -306,6 +307,7 @@ func runTray() {
 					dashboardTokens = true
 					dashboardHealth = false
 					dashboardTPS = false
+					loadLiveTPS(time.Now())
 					syncLivePoll()
 					widget.update("", time.Now())
 				case "tps":

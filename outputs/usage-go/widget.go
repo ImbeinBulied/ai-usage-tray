@@ -542,6 +542,25 @@ func rankedTokenModels() []rankedModelRow {
 	return rows
 }
 
+// cacheHitForDisplay prefers the trailing-24h live cache breakdown from
+// local provider logs/DBs; it falls back to the month-to-date T3 totals
+// when no recent turns were found. The third result reports usable input.
+func cacheHitForDisplay() (tokenUsageTotals, bool, bool) {
+	if liveCache.Available && liveCache.Totals.inputTotal() > 0 {
+		return liveCache.Totals, true, true
+	}
+	t := monthlyTokens.Totals
+	return t, false, t.inputTotal() > 0
+}
+
+func formatCachePct(t tokenUsageTotals, live bool) string {
+	pct := float64(t.CachedInputTokens) * 100 / float64(t.inputTotal())
+	if live {
+		return fmt.Sprintf("%.1f%%", pct)
+	}
+	return fmt.Sprintf("%.0f%%", math.Round(pct))
+}
+
 func formatDayShort(day string) string {
 	if t, err := time.Parse("2006-01-02", day); err == nil {
 		return t.Format("Jan 2")
@@ -593,16 +612,21 @@ func paintTokensPanel(d painter, now time.Time, drawButtons bool) {
 		d.label(daySub, kpiX[0], 104, kpiW[0], 13, 9, 400, dim, 0)
 
 		t := monthlyTokens.Totals
-		inputTotal := t.UncachedInputTokens + t.CachedInputTokens + t.CacheCreationTokens
+		inputTotal := t.inputTotal()
+		cacheTotals, cacheLive, cacheOK := cacheHitForDisplay()
 		cachePct := "—"
 		cacheSub := "no breakdown"
 		cacheColor := dim
-		if inputTotal > 0 {
-			cachePct = fmt.Sprintf("%.0f%%", math.Round(float64(t.CachedInputTokens)*100/float64(inputTotal)))
-			cacheSub = compactTokenCount(t.CachedInputTokens) + " cached"
+		cacheLabel := "CACHE HIT"
+		if cacheLive {
+			cacheLabel = "LIVE CACHE · 24H"
+		}
+		if cacheOK {
+			cachePct = formatCachePct(cacheTotals, cacheLive)
+			cacheSub = compactTokenCount(cacheTotals.CachedInputTokens) + " cached"
 			cacheColor = providerColor(1)
 		}
-		d.label("CACHE HIT", kpiX[1], 58, kpiW[1], 13, 8, 700, dim, 0)
+		d.label(cacheLabel, kpiX[1], 58, kpiW[1], 13, 8, 700, dim, 0)
 		d.text(cachePct, kpiX[1], 73, kpiW[1], 28, 22, 400, "Cambria", cacheColor, 0)
 		d.label(cacheSub, kpiX[1], 104, kpiW[1], 13, 9, 400, dim, 0)
 
@@ -1036,11 +1060,8 @@ func paintUsagePulse(d painter) {
 
 	// Left side: Live speed (active model + TPS) paired with Cache hit %.
 	d.label("LIVE SPEED", 14, topY+7, 92, 12, 8, 700, dim, 0)
-	t := monthlyTokens.Totals
-	inputTotal := t.UncachedInputTokens + t.CachedInputTokens + t.CacheCreationTokens
-	if monthlyTokens.Available && inputTotal > 0 {
-		cachePct := fmt.Sprintf("%.0f%% cache", math.Round(float64(t.CachedInputTokens)*100/float64(inputTotal)))
-		d.label(cachePct, 148, topY+7, 92, 12, 9, 600, providerColor(1), 2)
+	if t, live, ok := cacheHitForDisplay(); ok {
+		d.label(formatCachePct(t, live)+" cache", 148, topY+7, 92, 12, 9, 600, providerColor(1), 2)
 	}
 	if liveTPS.Available && len(liveTPS.Models) > 0 {
 		active := liveTPS.Models[0]
@@ -1242,11 +1263,8 @@ func paintHover(d painter, now time.Time) {
 	d.line(258, pulseY+8, 1, pulseH-16, track)
 
 	d.label("LIVE SPEED", 12, pulseY+7, 100, 16, 11, 700, dim, 0)
-	t := monthlyTokens.Totals
-	inputTotal := t.UncachedInputTokens + t.CachedInputTokens + t.CacheCreationTokens
-	if monthlyTokens.Available && inputTotal > 0 {
-		cachePct := fmt.Sprintf("%.0f%% cache", math.Round(float64(t.CachedInputTokens)*100/float64(inputTotal)))
-		d.label(cachePct, 130, pulseY+7, 120, 16, 11, 600, providerColor(1), 2)
+	if t, live, ok := cacheHitForDisplay(); ok {
+		d.label(formatCachePct(t, live)+" cache", 130, pulseY+7, 120, 16, 11, 600, providerColor(1), 2)
 	}
 	if liveTPS.Available && len(liveTPS.Models) > 0 {
 		active := liveTPS.Models[0]

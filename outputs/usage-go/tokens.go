@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -43,6 +44,10 @@ type tokenUsageTotals struct {
 
 func (t tokenUsageTotals) total() int64 {
 	return t.UncachedInputTokens + t.CachedInputTokens + t.CacheCreationTokens + t.OutputTokens + t.ReasoningTokens
+}
+
+func (t tokenUsageTotals) inputTotal() int64 {
+	return t.UncachedInputTokens + t.CachedInputTokens + t.CacheCreationTokens
 }
 
 type tokenModelUsage struct {
@@ -198,7 +203,8 @@ func scanCodexSessionFile(path, monthKey string, loc *time.Location, after time.
 	var prevTotal *codexTokenUsage
 	for scanner.Scan() {
 		line := scanner.Bytes()
-		if len(line) == 0 {
+		// Only turn_context (model) and token_count events add totals.
+		if len(line) == 0 || (!bytes.Contains(line, []byte("turn_context")) && !bytes.Contains(line, []byte("token_count"))) {
 			continue
 		}
 		var record codexSessionLine

@@ -22,15 +22,22 @@ func TestScanOpenCodeTPS(t *testing.T) {
 	}
 	// 1827 output+reasoning tokens over 8.948s decode => ~204.18 tok/s, TTFT = 10.945s
 	_, err = db.Exec(`INSERT INTO session_message VALUES ('m1', 'assistant', ?)`,
-		`{"model":{"id":"hy4-flash","providerID":"opencode-go"},"time":{"created":1797061683408,"firstToken":1797061694353,"streamed":1797061703301,"completed":1797061703350},"tokens":{"output":1052,"reasoning":775}}`)
+		`{"model":{"id":"hy4-flash","providerID":"opencode-go"},"time":{"created":1797061683408,"firstToken":1797061694353,"streamed":1797061703301,"completed":1797061703350},"tokens":{"input":100,"output":1052,"reasoning":775,"cache":{"read":900,"write":50}}}`)
 	if err != nil {
 		t.Fatalf("insert row: %v", err)
 	}
 	_ = db.Close()
 
-	got := scanOpenCodeTPS(dbPath, 10)
+	got, cacheGot := scanOpenCodeTPS(dbPath, 10)
 	if len(got) != 1 {
 		t.Fatalf("expected 1 sample, got %d", len(got))
+	}
+	if len(cacheGot) != 1 {
+		t.Fatalf("expected 1 cache sample, got %d", len(cacheGot))
+	}
+	wantCache := tokenUsageTotals{UncachedInputTokens: 100, CachedInputTokens: 900, CacheCreationTokens: 50}
+	if cacheGot[0].Provider != "opencode" || cacheGot[0].Model != "hy4-flash" || cacheGot[0].Totals != wantCache || !cacheGot[0].At.Equal(time.UnixMilli(1797061683408)) {
+		t.Fatalf("unexpected cache sample: %+v", cacheGot[0])
 	}
 	if got[0].Provider != "opencode" || got[0].Model != "hy4-flash" || got[0].Kind != "decode" {
 		t.Fatalf("unexpected sample metadata: %+v", got[0])
@@ -49,14 +56,22 @@ func TestScanCodexTPSFile(t *testing.T) {
 	lines := "" +
 		`{"timestamp":"2026-12-12T10:00:00.000Z","type":"turn_context","payload":{"model":"gpt-6.2-sol"}}` + "\n" +
 		`{"timestamp":"2026-12-12T10:00:01.000Z","type":"event_msg","payload":{"type":"task_started"}}` + "\n" +
-		`{"timestamp":"2026-12-12T10:00:03.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"output_tokens":100},"last_token_usage":{"output_tokens":100}}}}` + "\n"
+		`{"timestamp":"2026-12-12T10:00:03.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"output_tokens":100},"last_token_usage":{"input_tokens":1000,"cached_input_tokens":900,"cache_write_input_tokens":50,"output_tokens":100}}}}` + "\n"
 	if err := os.WriteFile(path, []byte(lines), 0644); err != nil {
 		t.Fatalf("write jsonl: %v", err)
 	}
 
-	got := scanCodexTPSFile(path)
+	got, cacheGot := scanCodexTPSFile(path)
 	if len(got) != 1 {
 		t.Fatalf("expected 1 sample, got %d", len(got))
+	}
+	if len(cacheGot) != 1 {
+		t.Fatalf("expected 1 cache sample, got %d", len(cacheGot))
+	}
+	// Codex input_tokens already includes cached+write: uncached is the remainder.
+	wantCache := tokenUsageTotals{UncachedInputTokens: 50, CachedInputTokens: 900, CacheCreationTokens: 50}
+	if cacheGot[0].Provider != "codex" || cacheGot[0].Model != "gpt-6.2-sol" || cacheGot[0].Totals != wantCache {
+		t.Fatalf("unexpected cache sample: %+v", cacheGot[0])
 	}
 	if got[0].Provider != "codex" || got[0].Model != "gpt-6.2-sol" || got[0].Kind != "step" {
 		t.Fatalf("unexpected codex sample: %+v", got[0])
@@ -81,22 +96,46 @@ func TestScanAntigravityTPS(t *testing.T) {
 		"provider-turn:provider:antigravity:native-turn:t1",
 		"2026-12-12T08:00:00.000Z",
 		"2026-12-12T08:00:10.000Z",
-		`{"model":"gemini-4-neon-medium","turnTokenUsage":{"outputTokens":600,"reasoningTokens":200,"models":["gemini-4-neon-medium"]}}`,
+		`{"model":"gemini-4-neon-medium","turnTokenUsage":{"inputTokens":2000,"cachedInputTokens":1500,"cacheCreationTokens":100,"outputTokens":600,"reasoningTokens":200,"models":["gemini-4-neon-medium"]}}`,
 	)
 	if err != nil {
 		t.Fatalf("insert turn: %v", err)
 	}
 	_ = db.Close()
 
-	got := scanAntigravityTPS(dbPath, 10)
+	got, cacheGot := scanAntigravityTPS(dbPath, 10)
 	if len(got) != 1 {
 		t.Fatalf("expected 1 sample, got %d", len(got))
+	}
+	if len(cacheGot) != 1 {
+		t.Fatalf("expected 1 cache sample, got %d", len(cacheGot))
+	}
+	wantCache := tokenUsageTotals{UncachedInputTokens: 400, CachedInputTokens: 1500, CacheCreationTokens: 100}
+	if cacheGot[0].Provider != "antigravity" || cacheGot[0].Model != "gemini-4-neon-medium" || cacheGot[0].Totals != wantCache {
+		t.Fatalf("unexpected cache sample: %+v", cacheGot[0])
 	}
 	if got[0].Provider != "antigravity" || got[0].Model != "gemini-4-neon-medium" || got[0].Kind != "turn" {
 		t.Fatalf("unexpected antigravity sample: %+v", got[0])
 	}
 	if math.Abs(got[0].TPS-80.0) > 0.01 {
 		t.Errorf("expected 80.0 TPS, got %.2f", got[0].TPS)
+	}
+}
+
+func TestAggregateLiveCache(t *testing.T) {
+	now := time.Date(2026, 12, 12, 19, 40, 0, 0, time.UTC)
+	got := aggregateLiveCache([]liveCacheSample{
+		{Provider: "opencode", Model: "muse", Totals: tokenUsageTotals{UncachedInputTokens: 100, CachedInputTokens: 900}, At: now.Add(-time.Hour)},
+		{Provider: "codex", Model: "gpt", Totals: tokenUsageTotals{UncachedInputTokens: 50, CachedInputTokens: 50, CacheCreationTokens: 50}, At: now.Add(-liveCacheWindow)},
+		{Provider: "codex", Model: "gpt", Totals: tokenUsageTotals{UncachedInputTokens: 9999, CachedInputTokens: 9999}, At: now.Add(-liveCacheWindow - time.Second)},
+		{Provider: "opencode", Model: "muse", Totals: tokenUsageTotals{}, At: now},
+	}, now)
+	want := tokenUsageTotals{UncachedInputTokens: 150, CachedInputTokens: 950, CacheCreationTokens: 50}
+	if !got.Available || got.Samples != 2 || got.Totals != want {
+		t.Fatalf("unexpected live cache aggregate: %+v, want totals %+v", got, want)
+	}
+	if empty := aggregateLiveCache(nil, now); empty.Available {
+		t.Fatalf("expected unavailable aggregate for no samples, got %+v", empty)
 	}
 }
 

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -28,5 +30,40 @@ func TestParseAntigravityCLIUsage(t *testing.T) {
 		weekly.Left != 50 || weekly.Length != week || weekly.Reset.IsZero() ||
 		result["Antigravity/Claude & GPT/Weekly"].Left != 75 || result["Antigravity/Claude & GPT/5h"].Left != 0 {
 		t.Fatalf("unexpected CLI quota windows: %+v", result)
+	}
+}
+
+func TestAntigravitySavedAccessToken(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	write := func(t *testing.T, content string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "antigravity-oauth-token")
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	valid := write(t, `{"token":{"access_token":"tok","expiry":"2026-12-13T13:00:00Z"}}`)
+	if got := antigravitySavedAccessToken(valid, now); got != "tok" {
+		t.Fatalf("valid token: got %q, want tok", got)
+	}
+	expired := write(t, `{"token":{"access_token":"tok","expiry":"2026-12-13T11:00:00Z"}}`)
+	if got := antigravitySavedAccessToken(expired, now); got != "" {
+		t.Fatalf("expired token: got %q, want empty (CLI fallback)", got)
+	}
+	soon := write(t, `{"token":{"access_token":"tok","expiry":"2026-12-13T12:00:30Z"}}`)
+	if got := antigravitySavedAccessToken(soon, now); got != "" {
+		t.Fatalf("token expiring within a minute: got %q, want empty", got)
+	}
+	if got := antigravitySavedAccessToken(filepath.Join(t.TempDir(), "missing"), now); got != "" {
+		t.Fatalf("missing file: got %q, want empty", got)
+	}
+	garbage := write(t, `not json`)
+	if got := antigravitySavedAccessToken(garbage, now); got != "" {
+		t.Fatalf("malformed file: got %q, want empty", got)
+	}
+	noExpiry := write(t, `{"token":{"access_token":"tok"}}`)
+	if got := antigravitySavedAccessToken(noExpiry, now); got != "" {
+		t.Fatalf("token without expiry: got %q, want empty", got)
 	}
 }

@@ -112,9 +112,10 @@ On Linux, the default OpenCode data directory is
 
 ### Antigravity
 
-Sign in through T3 Code, then verify that the Antigravity usage CLI is
-available. The app runs `agy usage --json`. Set `ANTIGRAVITY_USAGE_BIN` to use
-a specific binary.
+Sign in through T3 Code. While T3's saved Antigravity access token is valid,
+the app reads quota directly from the Antigravity API; otherwise it runs
+`agy usage --json` through the Antigravity CLI. Set
+`ANTIGRAVITY_USAGE_BIN` to use a specific binary.
 
 If the direct check fails, the app can use a signed-in T3 quota snapshot. The
 dashboard labels these readings as T3 snapshots and shows when T3 last checked
@@ -175,6 +176,12 @@ Codex, OpenCode, and Antigravity, and also scan local Codex session logs
 refresh for any activity newer than the cache. Cached input tokens and reasoning
 tokens are included in the displayed combined total. The page shows the last
 scan time and does not send session contents anywhere.
+
+The cache-hit percentage is the exception to the monthly view: it is live,
+pooled over the trailing 24 hours across all providers from local OpenCode,
+Codex, and Antigravity turn records, so it moves as you work instead of
+tracking the month-to-date average. If no turns were recorded in the last
+24 hours, it falls back to the monthly breakdown.
 
 ## Local data and privacy
 

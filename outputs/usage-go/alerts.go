@@ -164,6 +164,12 @@ func quotaAlerts(settings alertPreferences, current quotas, now time.Time, sent 
 	return alerts
 }
 
+// providerAlertMinConsecutiveFailures: a single failed poll is usually a
+// transient upstream hiccup (the poll itself already retries once), so only
+// alert once a provider has failed this many checks in a row. The
+// LastSuccess-based key below still dedupes repeat alerts within one outage.
+const providerAlertMinConsecutiveFailures = 3
+
 func providerAlerts(settings alertPreferences, result refreshResult, health [len(providers)]providerHealth, now time.Time, sent map[string]time.Time) []usageAlert {
 	if !settings.Enabled || !settings.ProviderErrors {
 		return nil
@@ -171,6 +177,9 @@ func providerAlerts(settings alertPreferences, result refreshResult, health [len
 	var alerts []usageAlert
 	for i, provider := range providers {
 		if result.Errors[i] == "" {
+			continue
+		}
+		if health[i].ConsecutiveFailures < providerAlertMinConsecutiveFailures {
 			continue
 		}
 		prefix := "provider:" + provider.name + ":"
@@ -188,7 +197,7 @@ func providerAlerts(settings alertPreferences, result refreshResult, health [len
 		alert := usageAlert{
 			Key:   failureKey,
 			Title: provider.name + " unavailable",
-			Body:  result.Errors[i],
+			Body:  fmt.Sprintf("%s · %d consecutive checks failed", result.Errors[i], health[i].ConsecutiveFailures),
 		}
 		if unseenAlert(alert, sent, now) {
 			alerts = append(alerts, alert)

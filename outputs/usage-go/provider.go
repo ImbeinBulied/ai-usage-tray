@@ -54,7 +54,11 @@ var client = &http.Client{
 }
 
 func api(method, address, auth, content, agent string, body io.Reader, out any) error {
-	req, err := http.NewRequest(method, address, body)
+	return apiContext(context.Background(), method, address, auth, content, agent, body, out)
+}
+
+func apiContext(ctx context.Context, method, address, auth, content, agent string, body io.Reader, out any) error {
+	req, err := http.NewRequestWithContext(ctx, method, address, body)
 	if err != nil {
 		return err
 	}
@@ -77,6 +81,7 @@ func api(method, address, auth, content, agent string, body io.Reader, out any) 
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(out)
 }
+
 type codexSession struct {
 	mu     sync.Mutex
 	cmd    *exec.Cmd
@@ -160,9 +165,14 @@ func (s *codexSession) startLocked() error {
 	return nil
 }
 
+// codexRetryDelay is the pause before retrying a transient RPC error on the
+// same session. It is a variable so tests can set it to zero.
+var codexRetryDelay = time.Second
+
 func (s *codexSession) readRateLimits(timeout time.Duration) (quotas, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
 		if err := s.startLocked(); err != nil {
 			return nil, err
@@ -179,16 +189,51 @@ func (s *codexSession) readRateLimits(timeout time.Duration) (quotas, error) {
 		if err == nil {
 			return result, nil
 		}
-		s.resetLocked()
-		if retry {
+		lastErr = err
+		switch retry {
+		case codexRetrySameSession:
+			// Transient RPC error (e.g. the upstream wham/usage fetch
+			// timed out): the app-server process is healthy, so keep
+			// the session and retry once after a short pause.
+			if attempt == 0 {
+				time.Sleep(codexRetryDelay)
+			}
 			continue
+		case codexRetryFreshSession:
+			s.resetLocked()
+			continue
+		default:
+			// Timeout or other wedged-session failure: reset and give up.
+			s.resetLocked()
+			return nil, err
 		}
-		return nil, err
+	}
+	if lastErr != nil {
+		return nil, lastErr
 	}
 	return nil, errors.New("Codex limits unavailable")
 }
 
-func (s *codexSession) waitRateLimitsLocked(reqID int, timer *time.Timer) (quotas, bool, error) {
+type codexRetry int
+
+const (
+	codexRetryNone codexRetry = iota
+	// codexRetrySameSession: transient RPC error or empty result; the
+	// app-server process is healthy and should be reused.
+	codexRetrySameSession
+	// codexRetryFreshSession: the app-server process died; kill and respawn.
+	codexRetryFreshSession
+)
+
+func codexRPCError(code int, message string) error {
+	message = strings.Join(strings.Fields(message), " ")
+	if message == "" {
+		return fmt.Errorf("Codex limits unavailable (code %d)", code)
+	}
+	return fmt.Errorf("Codex limits unavailable: %s", message)
+}
+
+func (s *codexSession) waitRateLimitsLocked(reqID int, timer *time.Timer) (quotas, codexRetry, error) {
 	type window struct {
 		UsedPercent        *float64
 		ResetsAt           int64
@@ -198,13 +243,20 @@ func (s *codexSession) waitRateLimitsLocked(reqID int, timer *time.Timer) (quota
 		select {
 		case line := <-s.lines:
 			var m struct {
-				ID     int
+				ID    int
+				Error *struct {
+					Code    int
+					Message string
+				}
 				Result struct {
 					RateLimits struct{ Primary, Secondary window }
 				}
 			}
 			if json.Unmarshal(line, &m) != nil || m.ID != reqID {
 				continue
+			}
+			if m.Error != nil {
+				return nil, codexRetrySameSession, codexRPCError(m.Error.Code, m.Error.Message)
 			}
 			result := quotas{}
 			for _, w := range []window{m.Result.RateLimits.Primary, m.Result.RateLimits.Secondary} {
@@ -224,13 +276,13 @@ func (s *codexSession) waitRateLimitsLocked(reqID int, timer *time.Timer) (quota
 				}
 			}
 			if len(result) > 0 {
-				return result, false, nil
+				return result, codexRetryNone, nil
 			}
-			return nil, false, errors.New("Codex limits unavailable")
+			return nil, codexRetrySameSession, errors.New("Codex limits unavailable")
 		case <-s.done:
-			return nil, true, errors.New("Codex limits unavailable")
+			return nil, codexRetryFreshSession, errors.New("Codex limits unavailable")
 		case <-timer.C:
-			return nil, false, errors.New("Codex limits timed out")
+			return nil, codexRetryNone, errors.New("Codex limits timed out")
 		}
 	}
 }
@@ -268,7 +320,11 @@ func openCodeLive() (quotas, error) {
 			ResetsAt string
 		}
 	}
-	if err := api("GET", "https://opencode.ai/zen/go/v1/usage", key, "", "", nil, &raw); err != nil {
+	// Healthy responses take ~0.3s; cap the hang so a stuck endpoint
+	// falls back to the T3 snapshot instead of stalling the refresh.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := apiContext(ctx, "GET", "https://opencode.ai/zen/go/v1/usage", key, "", "", nil, &raw); err != nil {
 		return nil, err
 	}
 	result := quotas{}
@@ -363,6 +419,15 @@ func antigravityLive() (quotas, error) {
 	root := filepath.Join(home, ".t3", "userdata", "providers", "antigravity")
 	var cliErr error
 	if path := latestAntigravityToken(root, "antigravity-oauth-token"); path != "" {
+		// Fast path: while the saved access token is valid, the direct
+		// quota API answers in about a second and the agy CLI is skipped.
+		// Any failure (expired token, endpoint change) falls through to
+		// the CLI, which refreshes the token itself.
+		if token := antigravitySavedAccessToken(path, time.Now()); token != "" {
+			if q, err := fetchAntigravityQuotas(token, ""); err == nil {
+				return q, nil
+			}
+		}
 		q, err := antigravityCLI(path)
 		if err == nil {
 			return q, nil
@@ -391,9 +456,13 @@ func antigravityLive() (quotas, error) {
 	if err != nil {
 		return nil, err
 	}
+	return fetchAntigravityQuotas(accessToken, auth["project_id"])
+}
+
+func fetchAntigravityQuotas(accessToken, projectID string) (quotas, error) {
 	body := map[string]string{}
-	if project := auth["project_id"]; project != "" {
-		body["project"] = project
+	if projectID != "" {
+		body["project"] = projectID
 	}
 	payload, _ := json.Marshal(body)
 	type bucket struct {
@@ -406,33 +475,58 @@ func antigravityLive() (quotas, error) {
 		Buckets     []bucket
 	}
 	hosts := []string{"daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com"}
-	hostQuotas := make([]quotas, len(hosts))
-	var wg sync.WaitGroup
+	type hostResult struct {
+		idx int
+		q   quotas
+	}
+	results := make(chan hostResult, len(hosts))
 	for i, host := range hosts {
-		hostQuotas[i] = quotas{}
-		wg.Add(1)
 		go func(idx int, h string) {
-			defer wg.Done()
+			q := quotas{}
 			var response struct {
 				Groups  []group
 				Buckets []bucket
 			}
-			if api("POST", "https://"+h+"/v1internal:retrieveUserQuotaSummary", accessToken, "application/json", "antigravity/hub/2.26.0 (aidev_client; os_type=win32; arch=x64; cl=963137146)", bytes.NewReader(payload), &response) != nil {
-				return
-			}
-			groups := append(response.Groups, group{Buckets: response.Buckets})
-			for _, g := range groups {
-				for _, b := range g.Buckets {
-					if b.Disabled || b.RemainingFraction == nil || b.BucketID == "" {
-						continue
+			if api("POST", "https://"+h+"/v1internal:retrieveUserQuotaSummary", accessToken, "application/json", "antigravity/hub/2.26.0 (aidev_client; os_type=win32; arch=x64; cl=963137146)", bytes.NewReader(payload), &response) == nil {
+				groups := append(response.Groups, group{Buckets: response.Buckets})
+				for _, g := range groups {
+					for _, b := range g.Buckets {
+						if b.Disabled || b.RemainingFraction == nil || b.BucketID == "" {
+							continue
+						}
+						addAntigravityQuota(q, b.BucketID, g.DisplayName, b.DisplayName,
+							b.Window, b.ResetTime, *b.RemainingFraction)
 					}
-					addAntigravityQuota(hostQuotas[idx], b.BucketID, g.DisplayName, b.DisplayName,
-						b.Window, b.ResetTime, *b.RemainingFraction)
 				}
 			}
+			results <- hostResult{idx, q}
 		}(i, host)
 	}
-	wg.Wait()
+	// The daily host is authoritative; the plain host only fills gaps it
+	// misses. Once either host returns data, give the other a short grace
+	// period instead of letting a hung host hold the refresh to the HTTP
+	// client timeout. Empty results keep waiting: the other host is
+	// bounded by the client timeout and may still succeed.
+	hostQuotas := make([]quotas, len(hosts))
+	got := make([]bool, len(hosts))
+	var grace <-chan time.Time
+	var timer *time.Timer
+	for !got[0] || !got[1] {
+		select {
+		case r := <-results:
+			hostQuotas[r.idx], got[r.idx] = r.q, true
+			if len(r.q) > 0 && grace == nil && (!got[0] || !got[1]) {
+				timer = time.NewTimer(2 * time.Second)
+				grace = timer.C
+			}
+		case <-grace:
+			goto merged
+		}
+	}
+merged:
+	if timer != nil {
+		timer.Stop()
+	}
 	result := mergeAntigravityHosts(hostQuotas[0], hostQuotas[1])
 	if len(result) == 0 {
 		return nil, errors.New("Antigravity limits unavailable")
