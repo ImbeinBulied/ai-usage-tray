@@ -420,7 +420,8 @@ func antigravityLive() (quotas, error) {
 	}
 	root := filepath.Join(home, ".t3", "userdata", "providers", "antigravity")
 	var cliErr error
-	if path := latestAntigravityToken(root, "antigravity-oauth-token"); path != "" {
+	tokenPath := latestAntigravityToken(root, "antigravity-oauth-token")
+	if path := tokenPath; path != "" {
 		// Fast path: while the saved access token is valid, the direct
 		// quota API answers in about a second and the agy CLI is skipped.
 		// Any failure (expired token, endpoint change) falls through to
@@ -438,6 +439,13 @@ func antigravityLive() (quotas, error) {
 	}
 	legacy := latestAntigravityToken(root, "acp_token.json")
 	if legacy == "" {
+		if tokenPath == "" {
+			// No T3 sign-in on this system: fall back to the user's own
+			// agy login.
+			if q, err := antigravityCLIDirect(); err == nil {
+				return q, nil
+			}
+		}
 		if cliErr != nil {
 			return nil, cliErr
 		}

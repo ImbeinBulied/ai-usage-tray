@@ -304,3 +304,83 @@ func TestLoadMonthlyTokensScansOpenCodeAndAntigravityAfterCache(t *testing.T) {
 		t.Fatalf("expected 1060 live Antigravity tokens, got %+v", got)
 	}
 }
+
+func encodeUvarint(v uint64) []byte {
+	var out []byte
+	for {
+		if v < 0x80 {
+			return append(out, byte(v))
+		}
+		out = append(out, byte(v)|0x80)
+		v >>= 7
+	}
+}
+
+func protoVarintField(num int, v uint64) []byte {
+	return append(encodeUvarint(uint64(num<<3)), encodeUvarint(v)...)
+}
+
+func protoBytesField(num int, payload []byte) []byte {
+	out := encodeUvarint(uint64(num<<3 | 2))
+	out = append(out, encodeUvarint(uint64(len(payload)))...)
+	return append(out, payload...)
+}
+
+func cliStepMetadata(sec int64, usage *cliUsageFixture) []byte {
+	stamp := append(protoVarintField(1, uint64(sec)), protoVarintField(2, 123)...)
+	blob := protoBytesField(1, stamp)
+	if usage != nil {
+		sub := protoVarintField(2, usage.input)
+		sub = append(sub, protoVarintField(3, usage.output)...)
+		sub = append(sub, protoVarintField(5, usage.cached)...)
+		blob = append(blob, protoBytesField(9, sub)...)
+	}
+	return blob
+}
+
+type cliUsageFixture struct{ input, cached, output uint64 }
+
+func TestScanAntigravityCLITokenDelta(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "conversation.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE steps (metadata BLOB)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE gen_metadata (data BLOB)`); err != nil {
+		t.Fatal(err)
+	}
+	monthStart := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	monthEnd := monthStart.AddDate(0, 1, 0)
+	after := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	steps := [][]byte{
+		cliStepMetadata(time.Date(2026, 12, 10, 11, 0, 0, 0, time.UTC).Unix(), &cliUsageFixture{input: 9999, output: 9999}),            // before cache: excluded
+		cliStepMetadata(time.Date(2026, 12, 10, 12, 3, 0, 0, time.UTC).Unix(), nil),                                                    // user step, no usage
+		cliStepMetadata(time.Date(2026, 12, 10, 12, 3, 0, 0, time.UTC).Unix(), &cliUsageFixture{input: 1000, cached: 200, output: 50}), // 1250
+		cliStepMetadata(time.Date(2026, 12, 11, 1, 0, 0, 0, time.UTC).Unix(), &cliUsageFixture{input: 10, output: 5}),                  // 15, next day
+		cliStepMetadata(time.Date(2026, 11, 30, 23, 0, 0, 0, time.UTC).Unix(), &cliUsageFixture{input: 7777, output: 7777}),            // previous month
+	}
+	for _, blob := range steps {
+		if _, err := db.Exec(`INSERT INTO steps VALUES (?)`, blob); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gen := protoBytesField(1, protoBytesField(19, []byte("gemini-test")))
+	if _, err := db.Exec(`INSERT INTO gen_metadata VALUES (?)`, gen); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, after.Add(time.Hour), after.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	got := scanAntigravityCLITokenDelta(dir, monthStart, monthEnd, after, time.UTC)
+	if len(got) != 2 || got["2026-12-10"]["gemini-test"] != 1250 || got["2026-12-11"]["gemini-test"] != 15 {
+		t.Fatalf("unexpected CLI token delta: %+v", got)
+	}
+}

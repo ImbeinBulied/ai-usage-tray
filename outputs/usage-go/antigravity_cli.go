@@ -96,6 +96,30 @@ func antigravityCLI(tokenPath string) (quotas, error) {
 		// This short-lived quota check benefits more from a smaller heap
 		// than from using all the CPU cores available to the CLI.
 		"GOMAXPROCS=2", "GOGC=35", "GOMEMLIMIT=80MiB")
+	return runAntigravityUsage(cmd, cancel)
+}
+
+// antigravityCLIDirect runs `agy usage` with the user's own environment and
+// login (keyring or file storage), for systems with no T3 Antigravity
+// sign-in. It is only consulted when no T3 token files exist, so a keyring
+// login never overrides a selected T3 account.
+func antigravityCLIDirect() (quotas, error) {
+	binary := os.Getenv("ANTIGRAVITY_USAGE_BIN")
+	if binary == "" {
+		binary = "agy"
+	}
+	bin, err := exec.LookPath(binary)
+	if err != nil {
+		return nil, errors.New("Antigravity usage CLI unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "usage", "--json")
+	hideCommandWindow(cmd)
+	return runAntigravityUsage(cmd, cancel)
+}
+
+func runAntigravityUsage(cmd *exec.Cmd, cancel context.CancelFunc) (quotas, error) {
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err

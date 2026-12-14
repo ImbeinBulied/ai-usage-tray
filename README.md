@@ -116,10 +116,14 @@ On Linux, the default OpenCode data directory is
 
 ### Antigravity
 
-Sign in through T3 Code. While T3's saved Antigravity access token is valid,
-the app reads quota directly from the Antigravity API; otherwise it runs
-`agy usage --json` through the Antigravity CLI. Set
-`ANTIGRAVITY_USAGE_BIN` to use a specific binary.
+Sign in through T3 Code, or with the Antigravity CLI (`agy`) itself. While
+T3's saved Antigravity access token is valid, the app reads quota directly
+from the Antigravity API; otherwise it runs `agy usage --json` through the
+Antigravity CLI. With no T3 sign-in at all, it runs `agy usage --json` with
+your own `agy` login (keyring or file storage), and monthly tokens are
+scanned from the standalone `agy` CLI conversation databases
+(`~/.gemini/antigravity-cli/conversations`) instead of T3's cache/state DB.
+Set `ANTIGRAVITY_USAGE_BIN` to use a specific binary.
 
 If the direct check fails, the app can use a signed-in T3 quota snapshot. The
 dashboard labels these readings as T3 snapshots and shows when T3 last checked
@@ -188,11 +192,12 @@ token order.
 Token totals use T3's local `usage-summary-cache-v1.json` as the baseline for
 Codex, OpenCode, and Antigravity, and also scan local provider records
 directly — Codex session logs (`~/.codex/sessions` or `$CODEX_HOME/sessions`),
-OpenCode's local DB, and T3's Antigravity turn records — for any activity
-newer than the cache, on startup, on every refresh, when the Tokens view is
-opened, and periodically while the dashboard stays open. Refreshing the
-Tokens page therefore updates all three providers without opening T3's
-Tokens page first (the T3 cache still needs to exist once as the baseline).
+OpenCode's local DB, T3's Antigravity turn records, and standalone `agy` CLI
+conversation databases — for any activity newer than the cache, on startup,
+on every refresh, when the Tokens view is opened, and periodically while the
+dashboard stays open. Refreshing the Tokens page therefore updates all three
+providers without opening T3's Tokens page first (the T3 cache still needs
+to exist once as the baseline, unless local records alone cover the month).
 Cached input tokens and reasoning tokens are included in the combined total.
 The page shows the last scan time and does not send session contents anywhere.
 

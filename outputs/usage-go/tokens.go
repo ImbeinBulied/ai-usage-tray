@@ -176,6 +176,20 @@ func loadMonthlyTokens(now time.Time) {
 		extra["antigravity"] = delta
 		scanned = true
 	}
+	if delta := scanAntigravityCLITokenDelta(antigravityCLIConversationsDir(), month, month.AddDate(0, 1, 0), latest.ReadAt, location); len(delta) > 0 {
+		if extra["antigravity"] == nil {
+			extra["antigravity"] = map[string]map[string]int64{}
+		}
+		for day, models := range delta {
+			if extra["antigravity"][day] == nil {
+				extra["antigravity"][day] = map[string]int64{}
+			}
+			for model, tokens := range models {
+				extra["antigravity"][day][model] += tokens
+			}
+		}
+		scanned = true
+	}
 	if !hasCache && !scanned {
 		return
 	}
@@ -432,6 +446,188 @@ func scanAntigravityTokenDelta(dbPath string, monthStart, monthEnd, after time.T
 		return nil
 	}
 	return totals
+}
+
+func antigravityCLIConversationsDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".gemini", "antigravity-cli", "conversations")
+}
+
+// scanAntigravityCLITokenDelta sums tokens from standalone agy CLI
+// conversation databases for generation steps in [monthStart, monthEnd)
+// after `after`, by day then model. These records never appear in T3's
+// state DB, so they cannot double-count the state-DB delta. Step metadata
+// field 9 layout verified against `agy --print --output-format json` usage
+// output: 2 = uncached input, 5 = cached input, 3 = output including
+// thinking (9 = thinking, a subset of 3, excluded from totals).
+func scanAntigravityCLITokenDelta(dir string, monthStart, monthEnd, after time.Time, loc *time.Location) map[string]map[string]int64 {
+	if dir == "" {
+		return nil
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "*.db"))
+	totals := map[string]map[string]int64{}
+	for _, path := range files {
+		if !after.IsZero() {
+			info, err := os.Stat(path)
+			if err != nil || !info.ModTime().After(after) {
+				continue
+			}
+		}
+		db, err := openSQLiteReadOnly(path)
+		if err != nil {
+			continue
+		}
+		model := antigravityCLIModel(db)
+		rows, err := db.Query(`SELECT metadata FROM steps`)
+		if err == nil {
+			for rows.Next() {
+				var blob []byte
+				if rows.Scan(&blob) != nil || len(blob) == 0 {
+					continue
+				}
+				top := parseProtoFields(blob)
+				stamp := parseProtoFields(protoBytes(top, 1))
+				sec := protoUvarint(stamp, 1)
+				if sec == 0 {
+					continue
+				}
+				ts := time.Unix(int64(sec), int64(protoUvarint(stamp, 2))).UTC()
+				if ts.Before(monthStart) || !ts.Before(monthEnd) || !ts.After(after) {
+					continue
+				}
+				usage := parseProtoFields(protoBytes(top, 9))
+				count := protoUvarint(usage, 2) + protoUvarint(usage, 5) + protoUvarint(usage, 3)
+				if count == 0 {
+					continue
+				}
+				dayKey := ts.In(loc).Format("2006-01-02")
+				if totals[dayKey] == nil {
+					totals[dayKey] = map[string]int64{}
+				}
+				totals[dayKey][model] += int64(count)
+			}
+			rows.Close()
+		}
+		db.Close()
+	}
+	return totals
+}
+
+// antigravityCLIModel returns the response model recorded in a CLI
+// conversation database's generation metadata (field 1.19), falling back to
+// the requested model (field 3.28).
+func antigravityCLIModel(db *sql.DB) string {
+	rows, err := db.Query(`SELECT data FROM gen_metadata`)
+	if err != nil {
+		return "unknown"
+	}
+	defer rows.Close()
+	requested := ""
+	for rows.Next() {
+		var blob []byte
+		if rows.Scan(&blob) != nil || len(blob) == 0 {
+			continue
+		}
+		top := parseProtoFields(blob)
+		if model := string(protoBytes(parseProtoFields(protoBytes(top, 1)), 19)); model != "" {
+			return model
+		}
+		if requested == "" {
+			requested = string(protoBytes(parseProtoFields(protoBytes(top, 3)), 28))
+		}
+	}
+	if requested != "" {
+		return requested
+	}
+	return "unknown"
+}
+
+type protoField struct {
+	num     int
+	uvarint uint64
+	bytes   []byte
+}
+
+func parseProtoFields(b []byte) []protoField {
+	var fields []protoField
+	for len(b) > 0 {
+		key, n := consumeUvarint(b)
+		if n <= 0 {
+			return fields
+		}
+		b = b[n:]
+		num := int(key >> 3)
+		if num <= 0 {
+			return fields
+		}
+		switch key & 7 {
+		case 0:
+			v, n := consumeUvarint(b)
+			if n <= 0 {
+				return fields
+			}
+			b = b[n:]
+			fields = append(fields, protoField{num: num, uvarint: v})
+		case 1:
+			if len(b) < 8 {
+				return fields
+			}
+			b = b[8:]
+		case 2:
+			ln, n := consumeUvarint(b)
+			if n <= 0 || uint64(len(b)-n) < ln {
+				return fields
+			}
+			b = b[n:]
+			fields = append(fields, protoField{num: num, bytes: b[:ln]})
+			b = b[ln:]
+		case 5:
+			if len(b) < 4 {
+				return fields
+			}
+			b = b[4:]
+		default:
+			return fields
+		}
+	}
+	return fields
+}
+
+func consumeUvarint(b []byte) (uint64, int) {
+	var v uint64
+	var shift uint
+	for i, c := range b {
+		v |= uint64(c&0x7f) << shift
+		if c&0x80 == 0 {
+			return v, i + 1
+		}
+		shift += 7
+		if shift >= 64 {
+			return 0, -1
+		}
+	}
+	return 0, -1
+}
+
+func protoUvarint(fields []protoField, num int) uint64 {
+	for _, f := range fields {
+		if f.num == num {
+			return f.uvarint
+		}
+	}
+	return 0
+}
+
+func protoBytes(fields []protoField, num int) []byte {
+	for _, f := range fields {
+		if f.num == num {
+			return f.bytes
+		}
+	}
+	return nil
 }
 
 func aggregateMonthlyTokens(summary tokenUsageSummary, extra map[string]map[string]map[string]int64, now time.Time) monthlyTokenUsage {

@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -30,6 +31,29 @@ func TestParseAntigravityCLIUsage(t *testing.T) {
 		weekly.Left != 50 || weekly.Length != week || weekly.Reset.IsZero() ||
 		result["Antigravity/Claude & GPT/Weekly"].Left != 75 || result["Antigravity/Claude & GPT/5h"].Left != 0 {
 		t.Fatalf("unexpected CLI quota windows: %+v", result)
+	}
+}
+
+func TestAntigravityDirectCLIFallbackWithoutT3SignIn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake agy is a shell script")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	script := filepath.Join(home, "agy")
+	body := "#!/bin/sh\ncat <<'EOF'\n" + `{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.5,"reset_time":"2026-12-20T04:21:29Z"}]}]}}}` + "\nEOF\n"
+	if err := os.WriteFile(script, []byte(body), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANTIGRAVITY_USAGE_BIN", script)
+
+	result, err := antigravity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if weekly := result["Antigravity/Gemini/Weekly"]; weekly.Left != 50 || weekly.Length != week {
+		t.Fatalf("expected direct-agy quota, got %+v", result)
 	}
 }
 
