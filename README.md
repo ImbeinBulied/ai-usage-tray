@@ -28,7 +28,9 @@ peak-period transitions in a floating widget and, on Linux, a system tray.
 - Provides a provider health panel with source, timestamps, errors, and retry
   status.
 - Shows current-month token totals by provider and model from T3's local usage
-  cache plus live local Codex session scans on refresh.
+  cache plus live local scans (Codex session logs, OpenCode DB, Antigravity
+  turn records) for activity newer than the cache, refreshed from the Tokens
+  page itself without opening T3's Tokens page.
 - Refreshes providers in parallel using a warm `codex app-server`, pooled HTTP
   keep-alive connections, and cached Antigravity OAuth tokens, retrying failed
   checks with backoff.
@@ -140,8 +142,9 @@ file.
 - Codex and OpenCode Go refresh every minute on Linux.
 - Antigravity refreshes every five minutes on Linux.
 - The current Windows build refreshes all providers every minute.
-- Manual refresh checks every configured provider immediately and rescans new
-  Codex session logs for monthly token totals.
+- Manual refresh checks every configured provider immediately and rescans
+  local records for monthly token totals; opening the Tokens view (or keeping
+  the dashboard open) also rescans them every few seconds.
 - Codex keeps a warm `codex app-server` process across refreshes. If the
   app-server closes unexpectedly it is restarted and the check retried once.
   Transient rate-limit errors — for example an upstream request that times
@@ -183,11 +186,15 @@ totals for each provider. Each provider section lists its models in descending
 token order.
 
 Token totals use T3's local `usage-summary-cache-v1.json` as the baseline for
-Codex, OpenCode, and Antigravity, and also scan local Codex session logs
-(`~/.codex/sessions` or `$CODEX_HOME/sessions`) directly on startup and every
-refresh for any activity newer than the cache. Cached input tokens and reasoning
-tokens are included in the displayed combined total. The page shows the last
-scan time and does not send session contents anywhere.
+Codex, OpenCode, and Antigravity, and also scan local provider records
+directly — Codex session logs (`~/.codex/sessions` or `$CODEX_HOME/sessions`),
+OpenCode's local DB, and T3's Antigravity turn records — for any activity
+newer than the cache, on startup, on every refresh, when the Tokens view is
+opened, and periodically while the dashboard stays open. Refreshing the
+Tokens page therefore updates all three providers without opening T3's
+Tokens page first (the T3 cache still needs to exist once as the baseline).
+Cached input tokens and reasoning tokens are included in the combined total.
+The page shows the last scan time and does not send session contents anywhere.
 
 The cache-hit percentage is the exception to the monthly view: it is live,
 pooled over the trailing 24 hours across all providers from local OpenCode,

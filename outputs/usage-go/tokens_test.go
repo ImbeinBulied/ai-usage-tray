@@ -1,7 +1,9 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -156,5 +158,149 @@ func TestLoadMonthlyTokensScansNewCodexSessionsAfterCache(t *testing.T) {
 	}
 	if got := monthlyTokens.Providers[0]; got.Provider != "codex" || got.Tokens != 1900 {
 		t.Fatalf("expected baseline 1500 + delta 400 = 1900 Codex tokens, got %+v", got)
+	}
+}
+
+func TestLoadMonthlyTokensPrefersEntryCoveringMonthStart(t *testing.T) {
+	original := monthlyTokens
+	t.Cleanup(func() { monthlyTokens = original })
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
+
+	cacheDir := filepath.Join(home, ".t3", "userdata")
+	if err := os.MkdirAll(cacheDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	readAt := now.Add(-time.Minute)
+	// Both entries share a readAt; the first only covers Dec 8 onward.
+	cache := tokenUsageCache{Entries: []tokenUsageEntry{
+		{Summary: tokenUsageSummary{
+			ReadAt: readAt, TimeZone: "UTC", SinceDay: "2026-12-08",
+			Buckets: []tokenUsageBucket{{
+				Day: "2026-12-09", Provider: "codex", Model: "gpt-6.2-sol",
+				Totals: tokenUsageTotals{UncachedInputTokens: 100},
+			}},
+		}},
+		{Summary: tokenUsageSummary{
+			ReadAt: readAt, TimeZone: "UTC", SinceDay: "2026-11-15",
+			Buckets: []tokenUsageBucket{{
+				Day: "2026-12-02", Provider: "codex", Model: "gpt-6.2-sol",
+				Totals: tokenUsageTotals{UncachedInputTokens: 1000},
+			}},
+		}},
+	}}
+	data, err := json.Marshal(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "usage-summary-cache-v1.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	loadMonthlyTokens(now)
+	if got := monthlyTokens.Providers[0]; got.Provider != "codex" || got.Tokens != 1000 {
+		t.Fatalf("expected the month-covering entry's 1000 Codex tokens, got %+v", got)
+	}
+}
+
+func TestLoadMonthlyTokensScansOpenCodeAndAntigravityAfterCache(t *testing.T) {
+	original := monthlyTokens
+	t.Cleanup(func() { monthlyTokens = original })
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("LOCALAPPDATA", "")
+
+	now := time.Date(2026, 12, 10, 12, 5, 0, 0, time.UTC)
+	cacheTime := now.Add(-5 * time.Minute)
+
+	cacheDir := filepath.Join(home, ".t3", "userdata")
+	if err := os.MkdirAll(cacheDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cache := tokenUsageCache{Entries: []tokenUsageEntry{{Summary: tokenUsageSummary{
+		ReadAt: cacheTime, TimeZone: "UTC", SinceDay: "2026-12-01",
+		Buckets: []tokenUsageBucket{{
+			Day: "2026-12-10", Provider: "opencode", Model: "muse-x",
+			Totals: tokenUsageTotals{UncachedInputTokens: 1000},
+		}},
+	}}}}
+	data, err := json.Marshal(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "usage-summary-cache-v1.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	openCodeDir := filepath.Join(home, ".local", "share", "opencode")
+	if err := os.MkdirAll(openCodeDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ocdb, err := sql.Open("sqlite", filepath.Join(openCodeDir, "opencode.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ocdb.Close()
+	if _, err := ocdb.Exec(`CREATE TABLE session_message (type TEXT, data TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	message := func(created time.Time, input, output, reasoning, read, write int64) string {
+		return fmt.Sprintf(`{"model":{"id":"muse-x","providerID":"opencode"},"time":{"created":%d},"tokens":{"input":%d,"output":%d,"reasoning":%d,"cache":{"read":%d,"write":%d}}}`,
+			created.UnixMilli(), input, output, reasoning, read, write)
+	}
+	// Before the cache: already in the baseline, must not double-count.
+	if _, err := ocdb.Exec(`INSERT INTO session_message VALUES ('assistant', ?)`,
+		message(cacheTime.Add(-time.Hour), 9000, 9000, 0, 0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	// After the cache: 100+20+2*5+50+10 = 190 live tokens (reasoning counts
+	// twice, mirroring T3's summary totals), plus a 15-token compaction.
+	if _, err := ocdb.Exec(`INSERT INTO session_message VALUES ('assistant', ?)`,
+		message(cacheTime.Add(2*time.Minute), 100, 20, 5, 50, 10)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ocdb.Exec(`INSERT INTO session_message VALUES ('compaction', ?)`,
+		message(cacheTime.Add(3*time.Minute), 10, 5, 0, 0, 0)); err != nil {
+		t.Fatal(err)
+	}
+
+	agdb, err := sql.Open("sqlite", filepath.Join(cacheDir, "statev2.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agdb.Close()
+	if _, err := agdb.Exec(`CREATE TABLE orchestration_v2_projection_provider_turns (provider_turn_id TEXT, status TEXT, started_at TEXT, completed_at TEXT, payload_json TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	turn := func(model string, input, cached, creation, output, reasoning int64) string {
+		return fmt.Sprintf(`{"model":%q,"turnTokenUsage":{"inputTokens":%d,"cachedInputTokens":%d,"cacheCreationTokens":%d,"outputTokens":%d,"reasoningTokens":%d,"models":[%q]}}`,
+			model, input, cached, creation, output, reasoning, model)
+	}
+	if _, err := agdb.Exec(`INSERT INTO orchestration_v2_projection_provider_turns VALUES ('provider-turn:provider:antigravity:native-turn:x','completed','2026-12-10T11:00:00Z','2026-12-10T11:01:00Z',?)`,
+		turn("gemini-x", 99999, 0, 0, 99999, 0)); err != nil {
+		t.Fatal(err)
+	}
+	// Disjoint total: 1000 input (incl. cached/creation) + 50 output + 10 reasoning.
+	if _, err := agdb.Exec(`INSERT INTO orchestration_v2_projection_provider_turns VALUES ('provider-turn:provider:antigravity:native-turn:y','completed','2026-12-10T12:02:00Z','2026-12-10T12:03:00Z',?)`,
+		turn("gemini-x", 1000, 200, 100, 50, 10)); err != nil {
+		t.Fatal(err)
+	}
+
+	loadMonthlyTokens(now)
+	if !monthlyTokens.Available {
+		t.Fatal("expected monthly tokens to be available")
+	}
+	if got := monthlyTokens.Providers[1]; got.Provider != "opencode" || got.Tokens != 1205 {
+		t.Fatalf("expected baseline 1000 + delta 205 = 1205 OpenCode tokens, got %+v", got)
+	}
+	if got := monthlyTokens.Providers[2]; got.Provider != "antigravity" || got.Tokens != 1060 {
+		t.Fatalf("expected 1060 live Antigravity tokens, got %+v", got)
 	}
 }

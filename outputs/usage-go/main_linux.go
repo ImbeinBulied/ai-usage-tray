@@ -226,7 +226,7 @@ func runTray() {
 		dashboardOpen := false
 		var livePoll <-chan time.Time
 		syncLivePoll := func() {
-			if dashboardOpen && !dashboardHealth && !dashboardTokens {
+			if dashboardOpen && !dashboardHealth {
 				livePoll = time.After(4 * time.Second)
 			} else {
 				livePoll = nil
@@ -247,6 +247,8 @@ func runTray() {
 				dashboardHealth = false
 				dashboardTokens = true
 				dashboardTPS = false
+				loadMonthlyTokens(time.Now())
+				loadLiveTPS(time.Now())
 				syncLivePoll()
 				widget.update("", time.Now())
 			case <-compact.ClickedCh:
@@ -267,10 +269,11 @@ func runTray() {
 			case action := <-widgetActions:
 				switch action {
 				case "refresh":
+					loadMonthlyTokens(time.Now())
 					startRefresh(true)
 				case "dashboard-open":
 					dashboardOpen = true
-					if !dashboardHealth && !dashboardTokens {
+					if !dashboardHealth {
 						now := time.Now()
 						loadLiveTPS(now)
 						loadMonthlyTokens(now)
@@ -299,6 +302,7 @@ func runTray() {
 					if dashboardTokens {
 						dashboardHealth = false
 						dashboardTPS = false
+						loadMonthlyTokens(time.Now())
 						loadLiveTPS(time.Now())
 					}
 					syncLivePoll()
@@ -307,6 +311,7 @@ func runTray() {
 					dashboardTokens = true
 					dashboardHealth = false
 					dashboardTPS = false
+					loadMonthlyTokens(time.Now())
 					loadLiveTPS(time.Now())
 					syncLivePoll()
 					widget.update("", time.Now())
@@ -365,7 +370,7 @@ func runTray() {
 				poll = nil
 				startRefresh(false)
 			case <-livePoll:
-				if dashboardOpen && !dashboardHealth && !dashboardTokens {
+				if dashboardOpen && !dashboardHealth {
 					now := time.Now()
 					loadLiveTPS(now)
 					loadMonthlyTokens(now)

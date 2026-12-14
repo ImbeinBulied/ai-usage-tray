@@ -387,6 +387,7 @@ func contextMenu() {
 		dashboardTokens = true
 		dashboardHealth = false
 		dashboardTPS = false
+		loadMonthlyTokens(time.Now())
 		loadLiveTPS(time.Now())
 		showDashboard()
 		repaint()
@@ -443,6 +444,7 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 			case 0x1b:
 				hideDashboard()
 			case 0x74:
+				loadMonthlyTokens(time.Now())
 				startRefresh()
 
 			}
@@ -499,6 +501,7 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 				if dashboardTokens {
 					dashboardHealth = false
 					dashboardTPS = false
+					loadMonthlyTokens(time.Now())
 					loadLiveTPS(time.Now())
 				}
 				redrawn(dashboard)
@@ -518,6 +521,7 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 				}
 				redrawn(dashboard)
 			case inRect(x, y, rect{262, actionY, 356, actionY + 20}):
+				loadMonthlyTokens(time.Now())
 				startRefresh()
 			}
 		}
@@ -545,7 +549,7 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 					repaint()
 				}
 				updatePill(now)
-				if dashboardOpen && !dashboardHealth && !dashboardTokens && now.Sub(liveTPS.UpdatedAt) >= 4*time.Second {
+				if dashboardOpen && !dashboardHealth && now.Sub(liveTPS.UpdatedAt) >= 4*time.Second {
 					loadLiveTPS(now)
 					loadMonthlyTokens(now)
 					redrawn(dashboard)
