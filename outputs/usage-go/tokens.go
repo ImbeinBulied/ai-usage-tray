@@ -345,7 +345,10 @@ func scanOpenCodeTokenDelta(dbPath string, monthStart, monthEnd, after time.Time
 	if !after.IsZero() {
 		afterMs = after.UnixMilli()
 	}
-	rows, err := db.Query(`SELECT data FROM session_message WHERE type IN ('assistant', 'compaction') AND json_extract(data, '$.time.created') >= ? AND json_extract(data, '$.time.created') < ? AND json_extract(data, '$.time.created') > ?`,
+	// time_created mirrors data.time.created (verified across the table);
+	// filtering on the column avoids parsing every row's JSON on each scan.
+	// Older schemas without the column simply yield no delta.
+	rows, err := db.Query(`SELECT data FROM session_message WHERE type IN ('assistant', 'compaction') AND time_created >= ? AND time_created < ? AND time_created > ?`,
 		monthStart.UnixMilli(), monthEnd.UnixMilli(), afterMs)
 	if err != nil {
 		return nil

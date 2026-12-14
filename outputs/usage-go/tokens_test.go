@@ -248,7 +248,7 @@ func TestLoadMonthlyTokensScansOpenCodeAndAntigravityAfterCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ocdb.Close()
-	if _, err := ocdb.Exec(`CREATE TABLE session_message (type TEXT, data TEXT)`); err != nil {
+	if _, err := ocdb.Exec(`CREATE TABLE session_message (type TEXT, time_created INTEGER, data TEXT)`); err != nil {
 		t.Fatal(err)
 	}
 	message := func(created time.Time, input, output, reasoning, read, write int64) string {
@@ -256,18 +256,21 @@ func TestLoadMonthlyTokensScansOpenCodeAndAntigravityAfterCache(t *testing.T) {
 			created.UnixMilli(), input, output, reasoning, read, write)
 	}
 	// Before the cache: already in the baseline, must not double-count.
-	if _, err := ocdb.Exec(`INSERT INTO session_message VALUES ('assistant', ?)`,
-		message(cacheTime.Add(-time.Hour), 9000, 9000, 0, 0, 0)); err != nil {
+	before := cacheTime.Add(-time.Hour)
+	if _, err := ocdb.Exec(`INSERT INTO session_message VALUES ('assistant', ?, ?)`,
+		before.UnixMilli(), message(before, 9000, 9000, 0, 0, 0)); err != nil {
 		t.Fatal(err)
 	}
 	// After the cache: 100+20+2*5+50+10 = 190 live tokens (reasoning counts
 	// twice, mirroring T3's summary totals), plus a 15-token compaction.
-	if _, err := ocdb.Exec(`INSERT INTO session_message VALUES ('assistant', ?)`,
-		message(cacheTime.Add(2*time.Minute), 100, 20, 5, 50, 10)); err != nil {
+	afterMsg := cacheTime.Add(2 * time.Minute)
+	if _, err := ocdb.Exec(`INSERT INTO session_message VALUES ('assistant', ?, ?)`,
+		afterMsg.UnixMilli(), message(afterMsg, 100, 20, 5, 50, 10)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ocdb.Exec(`INSERT INTO session_message VALUES ('compaction', ?)`,
-		message(cacheTime.Add(3*time.Minute), 10, 5, 0, 0, 0)); err != nil {
+	compaction := cacheTime.Add(3 * time.Minute)
+	if _, err := ocdb.Exec(`INSERT INTO session_message VALUES ('compaction', ?, ?)`,
+		compaction.UnixMilli(), message(compaction, 10, 5, 0, 0, 0)); err != nil {
 		t.Fatal(err)
 	}
 
