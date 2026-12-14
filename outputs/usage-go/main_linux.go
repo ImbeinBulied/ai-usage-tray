@@ -276,7 +276,9 @@ func runTray() {
 					if !dashboardHealth {
 						now := time.Now()
 						loadLiveTPS(now)
-						loadMonthlyTokens(now)
+						if !dashboardTPS {
+							loadMonthlyTokens(now)
+						}
 						widget.update("", now)
 					}
 					syncLivePoll()
@@ -373,7 +375,9 @@ func runTray() {
 				if dashboardOpen && !dashboardHealth {
 					now := time.Now()
 					loadLiveTPS(now)
-					loadMonthlyTokens(now)
+					if !dashboardTPS {
+						loadMonthlyTokens(now)
+					}
 					widget.update("", now)
 					livePoll = time.After(4 * time.Second)
 				} else {

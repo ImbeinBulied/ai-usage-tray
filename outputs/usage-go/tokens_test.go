@@ -386,4 +386,11 @@ func TestScanAntigravityCLITokenDelta(t *testing.T) {
 	if len(got) != 2 || got["2026-12-10"]["gemini-test"] != 1250 || got["2026-12-11"]["gemini-test"] != 15 {
 		t.Fatalf("unexpected CLI token delta: %+v", got)
 	}
+
+	// With no cache baseline (after zero) the mtime gate falls back to the
+	// month start, so the full month in the file is counted instead.
+	full := scanAntigravityCLITokenDelta(dir, monthStart, monthEnd, time.Time{}, time.UTC)
+	if len(full) != 2 || full["2026-12-10"]["gemini-test"] != 21248 || full["2026-12-11"]["gemini-test"] != 15 {
+		t.Fatalf("unexpected no-baseline CLI token delta: %+v", full)
+	}
 }

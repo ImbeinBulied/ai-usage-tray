@@ -116,6 +116,11 @@ func antigravityCLIDirect() (quotas, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "usage", "--json")
 	hideCommandWindow(cmd)
+	// Keep the short-lived child bounded like the isolated-T3 path; the
+	// user's login (keyring/file) is untouched by these variables.
+	cmd.Env = append(os.Environ(),
+		"AGY_CLI_DISABLE_AUTO_UPDATE=true",
+		"GOMAXPROCS=2", "GOGC=35", "GOMEMLIMIT=80MiB")
 	return runAntigravityUsage(cmd, cancel)
 }
 

@@ -409,6 +409,13 @@ func scanAntigravityTokenDelta(dbPath string, monthStart, monthEnd, after time.T
 		return nil
 	}
 	defer rows.Close()
+	// Rows arrive newest-first; once timestamps fall a day behind the
+	// window, nothing newer remains (margin covers out-of-order finishes).
+	cutoff := after
+	if cutoff.Before(monthStart) {
+		cutoff = monthStart
+	}
+	cutoff = cutoff.Add(-24 * time.Hour)
 	totals := map[string]map[string]int64{}
 	for rows.Next() {
 		var startedStr, completedStr, raw sql.NullString
@@ -420,7 +427,13 @@ func scanAntigravityTokenDelta(dbPath string, monthStart, monthEnd, after time.T
 			tsStr = startedStr.String
 		}
 		ts, err := time.Parse(time.RFC3339Nano, tsStr)
-		if err != nil || ts.Before(monthStart) || !ts.Before(monthEnd) || !ts.After(after) {
+		if err != nil {
+			continue
+		}
+		if ts.Before(cutoff) {
+			break
+		}
+		if ts.Before(monthStart) || !ts.Before(monthEnd) || !ts.After(after) {
 			continue
 		}
 		var payload t3TurnPayload
@@ -471,13 +484,16 @@ func scanAntigravityCLITokenDelta(dir string, monthStart, monthEnd, after time.T
 		return nil
 	}
 	files, _ := filepath.Glob(filepath.Join(dir, "*.db"))
+	// Gate on file (or WAL) mtime even with no cache baseline: a database
+	// untouched since the cutoff cannot hold in-window steps.
+	cutoff := after
+	if cutoff.Before(monthStart) {
+		cutoff = monthStart
+	}
 	totals := map[string]map[string]int64{}
 	for _, path := range files {
-		if !after.IsZero() {
-			info, err := os.Stat(path)
-			if err != nil || !info.ModTime().After(after) {
-				continue
-			}
+		if !fileChangedAfter(path, cutoff) {
+			continue
 		}
 		db, err := openSQLiteReadOnly(path)
 		if err != nil {
@@ -522,6 +538,15 @@ func scanAntigravityCLITokenDelta(dir string, monthStart, monthEnd, after time.T
 // antigravityCLIModel returns the response model recorded in a CLI
 // conversation database's generation metadata (field 1.19), falling back to
 // the requested model (field 3.28).
+func fileChangedAfter(path string, after time.Time) bool {
+	for _, p := range []string{path, path + "-wal"} {
+		if info, err := os.Stat(p); err == nil && info.ModTime().After(after) {
+			return true
+		}
+	}
+	return false
+}
+
 func antigravityCLIModel(db *sql.DB) string {
 	rows, err := db.Query(`SELECT data FROM gen_metadata`)
 	if err != nil {
