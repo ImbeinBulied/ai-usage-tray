@@ -221,9 +221,22 @@ const (
 	// codexRetrySameSession: transient RPC error or empty result; the
 	// app-server process is healthy and should be reused.
 	codexRetrySameSession
-	// codexRetryFreshSession: the app-server process died; kill and respawn.
+	// codexRetryFreshSession: the app-server process died, or it rejected
+	// the credentials it loaded at startup (e.g. token revoked after a
+	// re-login); kill and respawn so the new process re-reads auth.json.
 	codexRetryFreshSession
 )
+
+// codexAuthError reports whether an RPC error means the app-server's
+// cached OAuth token was rejected. Retrying on the same session can never
+// succeed: the process keeps using the token it loaded at startup, so the
+// caller must respawn it to pick up a later `codex login`.
+func codexAuthError(message string) bool {
+	m := strings.ToLower(message)
+	return strings.Contains(m, "401 unauthorized") ||
+		strings.Contains(m, "token_revoked") ||
+		strings.Contains(m, "invalidated oauth token")
+}
 
 func codexRPCError(code int, message string) error {
 	// No "Codex limits unavailable" prefix: alert titles and health rows
@@ -258,7 +271,11 @@ func (s *codexSession) waitRateLimitsLocked(reqID int, timer *time.Timer) (quota
 				continue
 			}
 			if m.Error != nil {
-				return nil, codexRetrySameSession, codexRPCError(m.Error.Code, m.Error.Message)
+				retry := codexRetrySameSession
+				if codexAuthError(m.Error.Message) {
+					retry = codexRetryFreshSession
+				}
+				return nil, retry, codexRPCError(m.Error.Code, m.Error.Message)
 			}
 			result := quotas{}
 			for _, w := range []window{m.Result.RateLimits.Primary, m.Result.RateLimits.Secondary} {

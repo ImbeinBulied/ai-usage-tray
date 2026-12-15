@@ -50,6 +50,7 @@ const codexErrResponse2 = `{"id":2,"error":{"code":-32603,"message":"failed to f
 const codexErrResponse3 = `{"id":3,"error":{"code":-32603,"message":"failed to fetch codex rate limits: error sending request for url (https://chatgpt.com/backend-api/wham/usage)"}}`
 const codexEmptyResponse2 = `{"id":2,"result":{"rateLimits":{"primary":null,"secondary":null}}}`
 const codexOKResponse3 = `{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":9,"windowDurationMins":300,"resetsAt":1797158211},"secondary":{"usedPercent":11,"windowDurationMins":10080,"resetsAt":1797653837}}}}`
+const codexAuthErrResponse2 = `{"id":2,"error":{"code":-32603,"message":"failed to fetch codex rate limits: GET https://chatgpt.com/backend-api/wham/usage failed: 401 Unauthorized; body={ \"error\": { \"message\": \"Encountered invalidated oauth token for user, failing request\", \"code\": \"token_revoked\" }, \"status\": 401 }"}}`
 
 func zeroCodexRetryDelay(t *testing.T) {
 	t.Helper()
@@ -75,6 +76,23 @@ func TestCodexWaitSurfacesRPCErrorAsSameSessionRetry(t *testing.T) {
 	}
 	if strings.HasPrefix(err.Error(), "Codex limits unavailable") {
 		t.Fatalf("expected the RPC message without the duplicated generic prefix, got %q", err.Error())
+	}
+}
+
+func TestCodexWaitAuthErrorRetriesFreshSession(t *testing.T) {
+	s, _ := fakeCodexSession(codexAuthErrResponse2)
+	timer := time.NewTimer(time.Minute)
+	defer timer.Stop()
+
+	_, retry, err := s.waitRateLimitsLocked(2, timer)
+	if retry != codexRetryFreshSession {
+		t.Fatalf("expected fresh-session retry for a revoked token, got %v", retry)
+	}
+	if err == nil || !strings.Contains(err.Error(), "token_revoked") {
+		t.Fatalf("expected the auth error to be surfaced, got %v", err)
+	}
+	if !codexAuthError("401 Unauthorized") || codexAuthError(codexErrResponse2) {
+		t.Fatalf("codexAuthError misclassifies a plain or transient error")
 	}
 }
 
