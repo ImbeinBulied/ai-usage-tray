@@ -59,8 +59,12 @@ func cycleIdeal(q quota, now time.Time) float64 {
 
 // A plan is tied to one provider window and one reset. LastLeft is the most
 // recent live sample, used to locate the next day's opening balance.
+// WindowStart is the previous reset for the same provider window when one
+// was observed. It lets pace use the span between successive API reset
+// times instead of a fixed or calendar derived fallback length.
 type pacePlan struct {
 	Reset                         time.Time
+	WindowStart                   time.Time
 	Length                        time.Duration
 	Day                           int
 	OpeningLeft, PerDay, LastLeft float64
@@ -78,20 +82,54 @@ func (q quota) allocationBlock(now time.Time) (day, days int, ok bool) {
 	return int(elapsed / allocationDay), int((q.Length + allocationDay - 1) / allocationDay), true
 }
 
+// windowStartAndLength resolves the current window from reset times. A
+// plan already resolved for this reset keeps its length because day
+// boundaries must not shift mid-cycle. A previous cycle plan supplies the
+// start directly from its older reset. The candidate span is accepted only
+// when it is close to the provider fallback length. That guard rejects a
+// skipped cycle where two resets were missed. Without an observed
+// previous reset the provider fallback remains the first-cycle estimate.
+func (q quota) windowStartAndLength(previous pacePlan, now time.Time) (time.Time, time.Duration) {
+	if previous.Reset.Equal(q.Reset) && previous.Length > 0 {
+		start := previous.WindowStart
+		if start.IsZero() {
+			start = q.Reset.Add(-previous.Length)
+		}
+		return start, previous.Length
+	}
+	if !previous.Reset.IsZero() && previous.Reset.Before(q.Reset) && !previous.Reset.After(now) {
+		candidate := q.Reset.Sub(previous.Reset)
+		if q.Length <= 0 {
+			if candidate > 5*time.Hour {
+				return previous.Reset, candidate
+			}
+		} else if candidate*2 >= q.Length && candidate*2 <= q.Length*3 {
+			return previous.Reset, candidate
+		}
+	}
+	if q.Length > 0 {
+		return q.Reset.Add(-q.Length), q.Length
+	}
+	return time.Time{}, 0
+}
+
 func (q quota) planAt(previous pacePlan, now time.Time) (pacePlan, bool) {
-	day, days, ok := q.allocationBlock(now)
+	start, length := q.windowStartAndLength(previous, now)
+	effective := q
+	effective.Length = length
+	day, days, ok := effective.allocationBlock(now)
 	if !ok {
 		return pacePlan{}, false
 	}
 	perDay := 100 / float64(days)
-	if !previous.Reset.Equal(q.Reset) || previous.Length != q.Length || previous.Day > day || previous.LastSeen.IsZero() {
+	if !previous.Reset.Equal(q.Reset) || previous.Length != length || previous.Day > day || previous.LastSeen.IsZero() {
 		// Without a reading from the start of the day, the even-pace estimate is
 		// the baseline for how much has already been spent. Never seed it below
 		// the live balance: a balance above the estimate is carried surplus,
 		// which variance()'s spent clamp would otherwise discard as "on pace".
-		previous = pacePlan{Reset: q.Reset, Length: q.Length, Day: day, OpeningLeft: limit(max(100-perDay*float64(day), q.Left)), PerDay: perDay}
+		previous = pacePlan{Reset: q.Reset, WindowStart: start, Length: length, Day: day, OpeningLeft: limit(max(100-perDay*float64(day), q.Left)), PerDay: perDay}
 	} else if day > previous.Day {
-		boundary := q.Reset.Add(-q.Length).Add(time.Duration(day) * allocationDay)
+		boundary := start.Add(time.Duration(day) * allocationDay)
 		// Prefer the sample immediately before rollover. When the app was away
 		// from the boundary, the first available reading is the opening estimate;
 		// with signed carry that estimate only splits beforeToday/carry and
@@ -107,6 +145,8 @@ func (q quota) planAt(previous pacePlan, now time.Time) (pacePlan, bool) {
 		// Self-heal plans seeded with the bare estimate before this fix.
 		previous.OpeningLeft = q.Left
 	}
+	previous.WindowStart = start
+	previous.Length = length
 	previous.LastLeft = q.Left
 	previous.LastSeen = now
 	return previous, true
@@ -129,8 +169,9 @@ func (q quota) allowance(now time.Time) (dailyAllowance, bool) {
 	if !ok {
 		return dailyAllowance{}, false
 	}
+	effective := quota{Left: q.Left, Reset: q.Reset, Length: plan.Length, CheckedAt: q.CheckedAt}
 	before := limit(plan.OpeningLeft)
-	days := int((q.Length + allocationDay - 1) / allocationDay)
+	days := int((plan.Length + allocationDay - 1) / allocationDay)
 	perDay := 100 / float64(days)
 	// Carry is signed against the even-pace ideal at today's boundary:
 	// surplus is spent before today's allowance, deficit is repaid out of
@@ -138,8 +179,12 @@ func (q quota) allowance(now time.Time) (dailyAllowance, bool) {
 	// left-today figure and the marker floor do not depend on how accurately
 	// OpeningLeft located today's start (e.g. the tray being away at the
 	// day rollover) — only on the live balance vs the even-pace line.
-	boundary := q.Reset.Add(-q.Length).Add(time.Duration(plan.Day) * allocationDay)
-	carry := before - cycleIdeal(q, boundary)
+	start := plan.WindowStart
+	if start.IsZero() {
+		start = q.Reset.Add(-plan.Length)
+	}
+	boundary := start.Add(time.Duration(plan.Day) * allocationDay)
+	carry := before - cycleIdeal(effective, boundary)
 	// The pace floor is the even-pace remainder at the end of today: the
 	// cumulative schedule ((day+1) allowances consumed), independent of
 	// the opening balance and of surplus/deficit. For the whole-day
@@ -147,7 +192,7 @@ func (q quota) allowance(now time.Time) (dailyAllowance, bool) {
 	// it from the schedule keeps the marker cumulative by construction.
 	floor := 0.0
 	if endOfToday := boundary.Add(allocationDay); endOfToday.Before(q.Reset) {
-		floor = cycleIdeal(q, endOfToday)
+		floor = cycleIdeal(effective, endOfToday)
 	}
 	return dailyAllowance{
 		beforeToday: before,
@@ -169,11 +214,10 @@ func loadPacePlans() {
 }
 
 func rememberPacePlans(updates quotas, now time.Time) {
-	for key, plan := range plans {
-		if !plan.Reset.After(now) {
-			delete(plans, key)
-		}
-	}
+	// Plans for a finished window stay in memory and on disk until a
+	// successor quota replaces them. The older reset becomes the next
+	// window start in windowStartAndLength. Stale plans are never attached
+	// to a different reset by loadUsageCache or allowance.
 	changed := false
 	for key, q := range updates {
 		sampleTime := now
@@ -182,7 +226,8 @@ func rememberPacePlans(updates quotas, now time.Time) {
 			if !q.Reset.After(now) {
 				continue
 			}
-			if previous.Reset.Equal(q.Reset) && previous.Length == q.Length && previous.LastSeen.After(q.CheckedAt) {
+			if previous.Reset.Equal(q.Reset) && previous.LastSeen.After(q.CheckedAt) {
+				q.Length = previous.Length
 				q.Plan = &previous
 				updates[key] = q
 				continue
@@ -191,6 +236,7 @@ func rememberPacePlans(updates quotas, now time.Time) {
 		}
 		if plan, ok := q.planAt(previous, sampleTime); ok {
 			plans[key] = plan
+			q.Length = plan.Length
 			q.Plan = &plan
 			updates[key] = q
 			changed = true

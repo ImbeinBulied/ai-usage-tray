@@ -83,8 +83,9 @@ func loadUsageCache(target quotas, now time.Time) {
 		if !q.Reset.IsZero() && !q.Reset.After(now) {
 			continue
 		}
-		if plan, ok := plans[key]; ok && plan.Reset.Equal(q.Reset) && plan.Length == q.Length {
+		if plan, ok := plans[key]; ok && plan.Reset.Equal(q.Reset) && plan.Length > 0 {
 			p := plan
+			q.Length = plan.Length
 			q.Plan = &p
 		}
 		target[key] = q

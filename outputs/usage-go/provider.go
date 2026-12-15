@@ -361,6 +361,11 @@ func openCodeLive() (quotas, error) {
 	}
 	return result, nil
 }
+
+// openCodeWindow returns the provider fallback length for a quota. The
+// monthly usage response carries only the reset time. Pace replaces this
+// calendar fallback with the span between successive API reset times once
+// the previous reset has been observed.
 func openCodeWindow(kind string, reset time.Time) (string, time.Duration) {
 	switch kind {
 	case "rolling":

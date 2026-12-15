@@ -2,6 +2,7 @@ package main
 
 import (
 	"math"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -344,6 +345,274 @@ func TestMonthlyAllowanceIsTheEvenDailyRate(t *testing.T) {
 	}
 	if got := budget.leftToday(q.Left); math.Abs(got-100.0/31) > 1e-9 {
 		t.Fatalf("expected the full daily allowance to remain, got %.2f", got)
+	}
+}
+
+func TestMonthlyPaceUsesSuccessiveAPIResets(t *testing.T) {
+	origPos, origPlans := positionFile, plans
+	t.Cleanup(func() {
+		positionFile = origPos
+		plans = origPlans
+	})
+	positionFile = filepath.Join(t.TempDir(), "position.txt")
+
+	// The calendar fallback for a Feb 28 reset would start on Jan 28 and
+	// span 31 days. The previous API reset was Jan 31, so the observed
+	// reset to reset span for this cycle is 28 days and pace must use it.
+	previousReset := time.Date(2027, 1, 31, 17, 0, 10, 0, time.UTC)
+	reset := time.Date(2027, 2, 28, 17, 0, 10, 0, time.UTC)
+	now := previousReset.Add(40 * time.Minute)
+	const key = "OpenCode Go/Monthly"
+	plans = map[string]pacePlan{
+		key: {
+			Reset:       previousReset,
+			WindowStart: time.Date(2026, 12, 31, 17, 0, 10, 0, time.UTC),
+			Length:      31 * allocationDay,
+			Day:         30,
+			OpeningLeft: 4,
+			PerDay:      100.0 / 31,
+			LastLeft:    0,
+			LastSeen:    previousReset.Add(-time.Hour),
+		},
+	}
+	updates := quotas{key: {Left: 90, Reset: reset, Length: 31 * allocationDay}}
+	rememberPacePlans(updates, now)
+
+	plan := plans[key]
+	q := updates[key]
+	if plan.Length != 28*allocationDay || !plan.WindowStart.Equal(previousReset) {
+		t.Fatalf("expected a 28 day window starting at the previous reset, got %+v", plan)
+	}
+	if q.Length != plan.Length || q.Plan == nil {
+		t.Fatalf("expected the quota to carry the resolved window, got %+v", q)
+	}
+	budget, ok := q.allowance(now)
+	if !ok {
+		t.Fatal("expected an allowance for the new monthly window")
+	}
+	if math.Abs(budget.perDay-100.0/28) > 1e-9 {
+		t.Fatalf("expected a daily allowance of %.4f, got %.4f", 100.0/28, budget.perDay)
+	}
+	if got, want := budget.paceFloor(), 100-100.0/28; math.Abs(got-want) > 1e-9 {
+		t.Fatalf("expected pace floor %.4f, got %.4f", want, got)
+	}
+
+	// A later reading in the same cycle keeps the resolved span even
+	// though the provider fallback length on the quota is still 31 days.
+	again, ok := q.planAt(plan, now.Add(time.Hour))
+	if !ok || again.Length != 28*allocationDay || !again.WindowStart.Equal(previousReset) {
+		t.Fatalf("expected the same cycle span to be preserved, got %+v ok=%v", again, ok)
+	}
+}
+
+func TestMonthlyPaceFallsBackUntilPreviousResetIsObserved(t *testing.T) {
+	reset := time.Date(2027, 1, 10, 17, 0, 10, 0, time.UTC)
+	now := time.Date(2026, 12, 15, 16, 0, 0, 0, time.UTC)
+	q := quota{Left: 92, Reset: reset, Length: 31 * allocationDay}
+
+	plan, ok := q.planAt(pacePlan{}, now)
+	if !ok {
+		t.Fatal("expected a fallback pace plan")
+	}
+	wantStart := time.Date(2026, 12, 10, 17, 0, 10, 0, time.UTC)
+	if plan.Length != 31*allocationDay || !plan.WindowStart.Equal(wantStart) || plan.Day != 4 {
+		t.Fatalf("expected the 31 day fallback window, got %+v", plan)
+	}
+}
+
+func TestMonthlyPaceRejectsSkippedResetGap(t *testing.T) {
+	// The previous observed reset is Jan 10 and the current reset is
+	// Mar 10. The Feb 10 reset was missed so the 59 day candidate span
+	// must not be treated as one monthly window.
+	previous := pacePlan{
+		Reset:    time.Date(2027, 1, 10, 17, 0, 10, 0, time.UTC),
+		Length:   31 * allocationDay,
+		Day:      30,
+		LastSeen: time.Date(2027, 1, 10, 16, 0, 10, 0, time.UTC),
+	}
+	reset := time.Date(2027, 3, 10, 17, 0, 10, 0, time.UTC)
+	now := time.Date(2027, 2, 15, 18, 0, 10, 0, time.UTC)
+	q := quota{Left: 80, Reset: reset, Length: 28 * allocationDay}
+
+	plan, ok := q.planAt(previous, now)
+	if !ok {
+		t.Fatal("expected a fallback pace plan after a skipped reset")
+	}
+	wantStart := time.Date(2027, 2, 10, 17, 0, 10, 0, time.UTC)
+	if plan.Length != 28*allocationDay || !plan.WindowStart.Equal(wantStart) || plan.Day != 5 {
+		t.Fatalf("expected the current 28 day window, got %+v", plan)
+	}
+}
+
+func TestLegacyMonthlyPlanBackfillsWindowStart(t *testing.T) {
+	// Plans saved before WindowStart existed keep the length resolved for
+	// their cycle. The start is backfilled from that length without
+	// shifting the day or the opening balance.
+	reset := time.Date(2027, 1, 10, 17, 0, 10, 0, time.UTC)
+	now := time.Date(2026, 12, 15, 16, 0, 0, 0, time.UTC)
+	legacy := pacePlan{
+		Reset:       reset,
+		Length:      31 * allocationDay,
+		Day:         4,
+		OpeningLeft: 95,
+		PerDay:      100.0 / 31,
+		LastLeft:    92,
+		LastSeen:    now.Add(-time.Minute),
+	}
+	q := quota{Left: 92, Reset: reset, Length: 30 * allocationDay, Plan: &legacy}
+
+	plan, ok := q.planAt(legacy, now)
+	if !ok {
+		t.Fatal("expected a pace plan for the legacy monthly plan")
+	}
+	wantStart := time.Date(2026, 12, 10, 17, 0, 10, 0, time.UTC)
+	if plan.Length != 31*allocationDay || !plan.WindowStart.Equal(wantStart) || plan.Day != 4 || plan.OpeningLeft != 95 {
+		t.Fatalf("expected the legacy 31 day window to be preserved, got %+v", plan)
+	}
+	budget, ok := q.allowance(now)
+	if !ok || math.Abs(budget.perDay-100.0/31) > 1e-9 {
+		t.Fatalf("expected the legacy daily rate to be preserved, got %+v ok=%v", budget, ok)
+	}
+	if under, over := budget.variance(q.Left); math.Abs(under-(92-100*27.0/31)) > 1e-9 || over != 0 {
+		t.Fatalf("expected %.4f under pace with no over pace, got under=%.4f over=%.4f", 92-100*27.0/31, under, over)
+	}
+}
+
+func TestSuccessiveResetsResolveWeeklyPaceForOtherProviders(t *testing.T) {
+	origPos, origPlans := positionFile, plans
+	t.Cleanup(func() {
+		positionFile = origPos
+		plans = origPlans
+	})
+
+	for _, tc := range []struct {
+		name          string
+		key           string
+		previousReset time.Time
+		reset         time.Time
+		fallback      time.Duration
+		left          float64
+		wantDays      int
+	}{
+		{
+			name:          "codex weekly",
+			key:           "Codex/Weekly",
+			previousReset: time.Date(2026, 12, 12, 10, 2, 17, 0, time.UTC),
+			reset:         time.Date(2026, 12, 19, 10, 2, 17, 0, time.UTC),
+			fallback:      week,
+			left:          90,
+			wantDays:      7,
+		},
+		{
+			name:          "antigravity gemini weekly",
+			key:           "Antigravity/Gemini/Weekly",
+			previousReset: time.Date(2026, 12, 20, 4, 21, 29, 0, time.UTC),
+			reset:         time.Date(2026, 12, 27, 4, 21, 29, 0, time.UTC),
+			fallback:      week,
+			left:          90,
+			wantDays:      7,
+		},
+		{
+			name:          "antigravity claude and gpt weekly",
+			key:           "Antigravity/Claude & GPT/Weekly",
+			previousReset: time.Date(2026, 12, 21, 11, 3, 56, 0, time.UTC),
+			reset:         time.Date(2026, 12, 27, 11, 3, 56, 0, time.UTC),
+			fallback:      week,
+			left:          90,
+			wantDays:      6,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			positionFile = filepath.Join(t.TempDir(), "position.txt")
+			plans = map[string]pacePlan{
+				tc.key: {
+					Reset:       tc.previousReset,
+					Length:      tc.fallback,
+					Day:         6,
+					OpeningLeft: 15,
+					PerDay:      100.0 / 7,
+					LastLeft:    0,
+					LastSeen:    tc.previousReset.Add(-time.Hour),
+				},
+			}
+			now := tc.previousReset.Add(40 * time.Minute)
+			updates := quotas{tc.key: {Left: tc.left, Reset: tc.reset, Length: tc.fallback}}
+			rememberPacePlans(updates, now)
+
+			plan := plans[tc.key]
+			q := updates[tc.key]
+			wantLength := time.Duration(tc.wantDays) * allocationDay
+			if plan.Length != wantLength || !plan.WindowStart.Equal(tc.previousReset) {
+				t.Fatalf("expected a %d day window starting at the previous reset, got %+v", tc.wantDays, plan)
+			}
+			if q.Length != wantLength || q.Plan == nil {
+				t.Fatalf("expected the quota to carry the resolved window, got %+v", q)
+			}
+			budget, ok := q.allowance(now)
+			if !ok {
+				t.Fatal("expected an allowance for the new weekly window")
+			}
+			if math.Abs(budget.perDay-100.0/float64(tc.wantDays)) > 1e-9 {
+				t.Fatalf("expected a daily allowance of %.4f, got %.4f", 100.0/float64(tc.wantDays), budget.perDay)
+			}
+			if got, want := budget.paceFloor(), 100-100.0/float64(tc.wantDays); math.Abs(got-want) > 1e-9 {
+				t.Fatalf("expected pace floor %.4f, got %.4f", want, got)
+			}
+		})
+	}
+}
+
+func TestCodexResetCreditConsumptionReseedsPace(t *testing.T) {
+	// Consuming a reset credit starts a fresh window at the consumption
+	// moment. The new reset can fall after the previously planned reset,
+	// so the previous reset must not be treated as the new window start
+	// while it is still in the future.
+	previousReset := time.Date(2026, 12, 19, 4, 32, 17, 0, time.UTC)
+	previousStart := time.Date(2026, 12, 12, 4, 32, 17, 0, time.UTC)
+	for _, tc := range []struct {
+		name        string
+		consumption time.Time
+	}{
+		{name: "with days remaining", consumption: time.Date(2026, 12, 15, 16, 32, 17, 0, time.UTC)},
+		{name: "with hours remaining", consumption: time.Date(2026, 12, 18, 16, 32, 17, 0, time.UTC)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := tc.consumption.Add(time.Minute)
+			previous := pacePlan{
+				Reset:       previousReset,
+				WindowStart: previousStart,
+				Length:      week,
+				Day:         3,
+				OpeningLeft: 57.14285714285714,
+				PerDay:      100.0 / 7,
+				LastLeft:    43,
+				LastSeen:    tc.consumption.Add(-time.Minute),
+			}
+			reset := tc.consumption.Add(week)
+			q := quota{Left: 100, Reset: reset, Length: week}
+
+			plan, ok := q.planAt(previous, now)
+			if !ok {
+				t.Fatal("expected a pace plan after reset credit consumption")
+			}
+			if plan.Length != week || !plan.WindowStart.Equal(tc.consumption) || plan.Day != 0 || plan.OpeningLeft != 100 {
+				t.Fatalf("expected a fresh weekly window at consumption, got %+v", plan)
+			}
+			q.Plan = &plan
+			budget, ok := q.allowance(now)
+			if !ok {
+				t.Fatal("expected a daily allowance after reset credit consumption")
+			}
+			if math.Abs(budget.perDay-100.0/7) > 1e-9 || math.Abs(budget.paceFloor()-(100-100.0/7)) > 1e-9 {
+				t.Fatalf("expected the fresh weekly rate and floor, got %+v", budget)
+			}
+			if under, over := budget.variance(q.Left); under != 0 || over != 0 {
+				t.Fatalf("expected on pace at the fresh window start, got under=%.4f over=%.4f", under, over)
+			}
+			if got := budget.leftToday(q.Left); math.Abs(got-100.0/7) > 1e-9 {
+				t.Fatalf("expected the full weekly allowance, got %.4f", got)
+			}
+		})
 	}
 }
 
