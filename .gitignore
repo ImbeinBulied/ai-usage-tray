@@ -9,6 +9,8 @@ work/t3-reference/
 *.exe
 *.exe~
 /outputs/usage-go/usage-tray
+# Timestamped pre-rebuild binary backups: keep newest locally, builds are reproducible from git
+*.bak
 
 # Tray screenshots captured for chat display (kept outside the repo; ignore if regenerated here)
 /work/tray-*.png
