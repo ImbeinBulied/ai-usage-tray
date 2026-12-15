@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-func TestCarriedSurplusIsSpentBeforeDailyAllowance(t *testing.T) {
+func TestCarriedSurplusShowsInBadgeNotLeftToday(t *testing.T) {
 	reset := time.Date(2026, 12, 20, 4, 21, 29, 0, time.UTC)
 	boundary := time.Date(2026, 12, 14, 4, 21, 29, 0, time.UTC)
 	now := boundary.Add(40 * time.Minute)
@@ -31,9 +31,13 @@ func TestCarriedSurplusIsSpentBeforeDailyAllowance(t *testing.T) {
 		over      float64
 		leftToday float64
 	}{
+		// LEFT TODAY is the fresh allowance minus today's spend; the badge
+		// alone carries the surplus. Spending the surplus first (for pace)
+		// does not shelter LEFT TODAY.
 		{"start of day", 0, 7.285714, 0, allowance},
-		{"surplus used up", carry, 0, 0, allowance},
-		{"allowance half spent", carry + allowance/2, 0, 0, allowance / 2},
+		{"surplus used up", carry, 0, 0, allowance - carry},
+		{"half the fresh allowance spent", allowance / 2, carry - allowance/2, 0, allowance / 2},
+		{"surplus and half allowance spent", carry + allowance/2, 0, 0, 0},
 		{"allowance spent", carry + allowance, 0, 0, 0},
 		{"past allowance", carry + allowance + 3, 0, 3, 0},
 	} {
@@ -119,12 +123,16 @@ func TestPaceFloorIsTheMeterMarkerAndVerdictBoundary(t *testing.T) {
 		t.Fatalf("expected pace floor %.2f, got %.2f (carry %.2f)", 100*5.0/7, got, budget.carry)
 	}
 	for left := budget.beforeToday; left >= 0; left -= 0.37 {
-		under, over := budget.variance(left)
+		_, over := budget.variance(left)
 		if (over > 1e-9) != (left < budget.paceFloor()-1e-9) {
 			t.Fatalf("left %.2f: over pace %v does not match floor %.2f", left, over, budget.paceFloor())
 		}
-		if over == 0 && math.Abs((under+budget.leftToday(left))-(left-budget.paceFloor())) > 1e-6 {
-			t.Fatalf("left %.2f: under+leftToday %.2f does not reach the pace floor %.2f", left, under+budget.leftToday(left), budget.paceFloor())
+		// LEFT TODAY tracks only today's fresh spend, never the carryover:
+		// it reaches zero exactly when perDay has been spent today, even
+		// though the badge may still show carried surplus remaining.
+		spentToday := max(0, budget.beforeToday-left)
+		if got, want := budget.leftToday(left), max(0, min(left, budget.perDay-spentToday)); math.Abs(got-want) > 1e-9 {
+			t.Fatalf("left %.2f: expected fresh left today %.2f, got %.2f", left, want, got)
 		}
 	}
 
@@ -140,10 +148,10 @@ func TestPaceFloorIsTheMeterMarkerAndVerdictBoundary(t *testing.T) {
 		t.Fatalf("expected pace floor 0 on the final day, got %.2f", got)
 	}
 
-	// A deficit against the even-pace ideal is carried too: opening 80 sits
-	// 5.7 below the day-1 ideal (85.7), so today's allowance shrinks by that
-	// much and the floor rises to the ideal end-of-day remainder (71.4)
-	// instead of the bare endpoint (65.7).
+	// A deficit against the even-pace ideal is carried into the badge and
+	// the floor: opening 80 sits 5.7 below the day-1 ideal (85.7), so the
+	// floor is the ideal end-of-day remainder (71.4) instead of the bare
+	// endpoint (65.7). LEFT TODAY stays the full fresh allowance.
 	deficitPlan := pacePlan{Reset: reset, Length: 7 * allocationDay, Day: 1, OpeningLeft: 80, PerDay: 100.0 / 7, LastLeft: 80, LastSeen: boundary}
 	deficitQ := quota{Left: 80, Reset: reset, Length: 7 * allocationDay, Plan: &deficitPlan}
 	deficitBudget, ok := deficitQ.allowance(now)
@@ -156,12 +164,12 @@ func TestPaceFloorIsTheMeterMarkerAndVerdictBoundary(t *testing.T) {
 	if got := deficitBudget.paceFloor(); math.Abs(got-100*5.0/7) > 1e-9 {
 		t.Fatalf("expected pace floor %.2f for a deficit window, got %.2f", 100*5.0/7, got)
 	}
-	if got := deficitBudget.leftToday(80); math.Abs(got-(100.0/7-(100*6.0/7-80))) > 1e-9 {
-		t.Fatalf("expected left today %.2f after repaying the deficit first, got %.2f", 100.0/7-(100*6.0/7-80), got)
+	if got := deficitBudget.leftToday(80); math.Abs(got-100.0/7) > 1e-9 {
+		t.Fatalf("expected the full fresh allowance (%.2f) left today despite the deficit, got %.2f", 100.0/7, got)
 	}
 }
 
-func TestDeficitReducesTodaysAllowance(t *testing.T) {
+func TestDeficitShowsInBadgeNotLeftToday(t *testing.T) {
 	reset := time.Date(2026, 12, 20, 4, 21, 29, 0, time.UTC)
 	boundary := time.Date(2026, 12, 14, 4, 21, 29, 0, time.UTC) // day-1 boundary, ideal 85.7
 	now := boundary.Add(40 * time.Minute)
@@ -174,19 +182,24 @@ func TestDeficitReducesTodaysAllowance(t *testing.T) {
 	if !ok || math.Abs(budget.carry+10) > 1e-9 {
 		t.Fatalf("expected signed carry -10, got %+v ok=%v", budget, ok)
 	}
-	// Only perDay−10 can be spent today before dipping below the even-pace
-	// line; the badge still reads on pace at the start of the day.
-	if got := budget.leftToday(q.Left); math.Abs(got-(perDay-10)) > 1e-9 {
-		t.Fatalf("expected %.2f left today, got %.2f", perDay-10, got)
+	// The deficit lives in the badge and the cumulative marker only:
+	// LEFT TODAY is the full fresh allowance at the start of the day, and
+	// the badge still reads on pace (spending stays within perDay−10 of
+	// the cumulative line today).
+	if got := budget.leftToday(q.Left); math.Abs(got-perDay) > 1e-9 {
+		t.Fatalf("expected the full fresh allowance %.2f left today, got %.2f", perDay, got)
 	}
 	if under, over := budget.variance(q.Left); under != 0 || over != 0 {
 		t.Fatalf("expected on pace at day start, got under=%.2f over=%.2f", under, over)
 	}
+	// Reaching the cumulative marker (spent perDay−10 today) leaves the
+	// fresh allowance at 10: the marker and LEFT TODAY are separate
+	// signals by design.
 	atFloor := q
 	atFloor.Left = budget.paceFloor()
 	floorBudget, _ := atFloor.allowance(now)
-	if got := floorBudget.leftToday(atFloor.Left); got > 1e-9 {
-		t.Fatalf("expected nothing left at the pace floor, got %.2f", got)
+	if got := floorBudget.leftToday(atFloor.Left); math.Abs(got-10) > 1e-9 {
+		t.Fatalf("expected %.2f fresh left today at the cumulative marker, got %.2f", 10.0, got)
 	}
 	if _, over := floorBudget.variance(atFloor.Left); over > 1e-9 {
 		t.Fatalf("expected on pace at the floor, got over=%.2f", over)
@@ -197,24 +210,29 @@ func TestDeficitReducesTodaysAllowance(t *testing.T) {
 	if _, over := pastBudget.variance(past.Left); math.Abs(over-1) > 1e-9 {
 		t.Fatalf("expected 1%% over pace past the floor, got %.2f", over)
 	}
+	if got := pastBudget.leftToday(past.Left); math.Abs(got-9) > 1e-9 {
+		t.Fatalf("expected %.2f fresh left today past the marker, got %.2f", 9.0, got)
+	}
 
-	// A deficit larger than today's allowance leaves nothing to spend and
-	// reads over pace from the start of the day.
+	// A deficit larger than today's allowance reads over pace in the badge
+	// from the start of the day, while LEFT TODAY still shows the full
+	// fresh allowance — the two sections are deliberately independent.
 	bigPlan := pacePlan{Reset: reset, Length: 7 * allocationDay, Day: 1, OpeningLeft: 50, PerDay: perDay, LastLeft: 50, LastSeen: boundary}
 	bigQ := quota{Left: 50, Reset: reset, Length: 7 * allocationDay, Plan: &bigPlan}
 	bigBudget, ok := bigQ.allowance(now)
 	if !ok {
 		t.Fatal("expected an allowance for a deep-deficit window")
 	}
-	if got := bigBudget.leftToday(50); got != 0 {
-		t.Fatalf("expected 0 left today with a deep deficit, got %.2f", got)
+	if got := bigBudget.leftToday(50); math.Abs(got-perDay) > 1e-9 {
+		t.Fatalf("expected the full fresh allowance %.2f left today despite a deep deficit, got %.2f", perDay, got)
 	}
 	if _, over := bigBudget.variance(50); math.Abs(over-(100*5.0/7-50)) > 1e-9 {
 		t.Fatalf("expected %.2f over pace, got %.2f", 100*5.0/7-50, over)
 	}
 
-	// On the final day a deficit cannot push left-today above the actual
-	// balance: opening 4.3 against an ideal of 14.3 leaves exactly 4.3.
+	// On the final day the fresh allowance is capped at the actual
+	// balance: opening 4.3 against an ideal of 14.3 shows exactly 4.3,
+	// never more than remains.
 	finalPlan := pacePlan{Reset: reset, Length: 7 * allocationDay, Day: 6, OpeningLeft: perDay - 10, PerDay: perDay, LastLeft: perDay - 10, LastSeen: boundary}
 	finalQ := quota{Left: perDay - 10, Reset: reset, Length: 7 * allocationDay, Plan: &finalPlan}
 	finalBudget, ok := finalQ.allowance(now.Add(5 * allocationDay))
@@ -229,7 +247,7 @@ func TestDeficitReducesTodaysAllowance(t *testing.T) {
 	}
 }
 
-func TestMissedRolloverOpeningEstimateDoesNotSkewVerdict(t *testing.T) {
+func TestMissedRolloverOpeningEstimateDoesNotSkewVerdictOrMarker(t *testing.T) {
 	reset := time.Date(2026, 12, 20, 4, 21, 29, 0, time.UTC)
 	start := reset.Add(-7 * allocationDay)
 	boundary := start.Add(allocationDay) // day-1 boundary
@@ -256,18 +274,24 @@ func TestMissedRolloverOpeningEstimateDoesNotSkewVerdict(t *testing.T) {
 		t.Fatal("expected an allowance for the accurate plan")
 	}
 
-	// The estimate only splits beforeToday/carry; every displayed figure
-	// must match the accurate opening.
+	// The estimate only splits beforeToday/carry; the verdict (PACE
+	// carryover) and the cumulative marker must match the accurate opening.
 	mUnder, mOver := missedBudget.variance(88)
 	tUnder, tOver := truthBudget.variance(88)
 	if math.Abs(mUnder-tUnder) > 1e-9 || math.Abs(mOver-tOver) > 1e-9 {
 		t.Fatalf("verdict differs: missed under=%.2f over=%.2f, accurate under=%.2f over=%.2f", mUnder, mOver, tUnder, tOver)
 	}
-	if got, want := missedBudget.leftToday(88), truthBudget.leftToday(88); math.Abs(got-want) > 1e-9 {
-		t.Fatalf("left today differs: missed %.4f, accurate %.4f", got, want)
-	}
 	if got, want := missedBudget.paceFloor(), truthBudget.paceFloor(); math.Abs(got-want) > 1e-9 {
 		t.Fatalf("pace floor differs: missed %.4f, accurate %.4f", got, want)
+	}
+	// LEFT TODAY is the one figure that needs today's opening (spend today
+	// = opening − left), so on a missed-rollover day it reflects the
+	// estimate: the 5 spent before the first reading is not counted yet.
+	if got, want := missedBudget.leftToday(88), perDay; math.Abs(got-want) > 1e-9 {
+		t.Fatalf("missed-rollover left today: expected the estimate-based %.4f, got %.4f", want, got)
+	}
+	if got, want := truthBudget.leftToday(88), perDay-5; math.Abs(got-want) > 1e-9 {
+		t.Fatalf("accurate left today: expected %.4f, got %.4f", want, got)
 	}
 }
 
