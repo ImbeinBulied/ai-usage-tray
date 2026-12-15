@@ -15,6 +15,10 @@ work/t3-reference/
 # Tray screenshots captured for chat display (kept outside the repo; ignore if regenerated here)
 /work/tray-*.png
 
+# Transient widget/probe run outputs
+/work/*.err
+/work/*provider-check*.txt
+
 # Editor / OS junk
 .vscode/
 *.tmp
