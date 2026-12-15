@@ -10,6 +10,9 @@ work/t3-reference/
 *.exe~
 /outputs/usage-go/usage-tray
 
+# Tray screenshots captured for chat display (kept outside the repo; ignore if regenerated here)
+/work/tray-*.png
+
 # Editor / OS junk
 .vscode/
 *.tmp
