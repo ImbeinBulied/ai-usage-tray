@@ -271,6 +271,58 @@ func TestMissedRolloverOpeningEstimateDoesNotSkewVerdict(t *testing.T) {
 	}
 }
 
+func TestPaceMarkerIsTheCumulativeSchedule(t *testing.T) {
+	reset := time.Date(2026, 12, 20, 4, 21, 29, 0, time.UTC)
+	start := reset.Add(-7 * allocationDay)
+	perDay := 100.0 / 7
+
+	// The marker is the cumulative schedule: by the end of day d (0-based),
+	// (d+1) daily allowances should have been consumed counting every
+	// previous day — weekly day 2 ends at 28.6% used (71.4% remaining) —
+	// whatever was actually spent. Unused, surplus and deficit openings
+	// all sit on the same mark.
+	for _, tc := range []struct {
+		name     string
+		day      int
+		opening  float64
+		left     float64
+		wantUsed float64 // cumulative consumption by end of today
+	}{
+		{"day 1 opening", 0, 100, 100, perDay},
+		{"day 2 after an unused day 1", 1, 100, 100, 2 * perDay},
+		{"day 2 with surplus", 1, 93, 93, 2 * perDay},
+		{"day 2 with deficit", 1, 50, 50, 2 * perDay},
+		{"day 4 mid-cycle", 3, 58, 57, 4 * perDay},
+		{"final day", 6, 94, 93, 100},
+	} {
+		now := start.Add(time.Duration(tc.day)*allocationDay + 40*time.Minute)
+		plan := pacePlan{Reset: reset, Length: 7 * allocationDay, Day: tc.day, OpeningLeft: tc.opening, PerDay: perDay, LastLeft: tc.left, LastSeen: now}
+		q := quota{Left: tc.left, Reset: reset, Length: 7 * allocationDay, Plan: &plan}
+		budget, ok := q.allowance(now)
+		if !ok {
+			t.Fatalf("%s: expected an allowance", tc.name)
+		}
+		if got := 100 - budget.paceFloor(); math.Abs(got-tc.wantUsed) > 1e-9 {
+			t.Errorf("%s: expected marker at %.2f%% used, got %.2f%% used (floor %.2f%% remaining)", tc.name, tc.wantUsed, got, budget.paceFloor())
+		}
+	}
+
+	// Monthly windows accumulate the same way: day 5 (index 4) of 31 ends
+	// at 5 daily allowances consumed.
+	mReset := time.Date(2027, 1, 10, 17, 0, 10, 0, time.UTC)
+	mStart := mReset.Add(-31 * allocationDay)
+	mNow := mStart.Add(4*allocationDay + 40*time.Minute)
+	mPlan := pacePlan{Reset: mReset, Length: 31 * allocationDay, Day: 4, OpeningLeft: 95, PerDay: 100.0 / 31, LastLeft: 92, LastSeen: mNow}
+	mQ := quota{Left: 92, Reset: mReset, Length: 31 * allocationDay, Plan: &mPlan}
+	mBudget, ok := mQ.allowance(mNow)
+	if !ok {
+		t.Fatal("expected a monthly allowance")
+	}
+	if got := 100 - mBudget.paceFloor(); math.Abs(got-5*100.0/31) > 1e-9 {
+		t.Errorf("monthly: expected marker at %.2f%% used, got %.2f%% used", 5*100.0/31, got)
+	}
+}
+
 func TestMonthlyAllowanceIsTheEvenDailyRate(t *testing.T) {
 	reset := time.Date(2027, 1, 10, 17, 0, 10, 0, time.UTC)
 	now := time.Date(2026, 12, 13, 5, 45, 0, 0, time.UTC)

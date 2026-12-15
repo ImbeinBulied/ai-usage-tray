@@ -13,6 +13,7 @@ type dailyAllowance struct {
 	beforeToday float64 // balance at the start of today
 	perDay      float64 // today's allowance
 	carry       float64 // signed carry-in: surplus (+) or deficit (−) vs even pace
+	floor       float64 // cumulative even-pace remainder at the end of today
 }
 
 // variance judges the verdict against the day's allowance. Carried surplus is
@@ -32,11 +33,12 @@ func (a dailyAllowance) leftToday(left float64) float64 {
 }
 
 // paceFloor is the lowest end-of-day balance that still ends today on pace:
-// the opening balance minus today's allowance and the signed carry (a
-// deficit raises the floor). The meter marker sits here, so the fill
+// the cumulative even-pace remainder at the end of today — (day+1) daily
+// allowances consumed from the window start, counting every previous day,
+// whatever was actually spent. The meter marker sits here, so the fill
 // crossing it lines up with the pace verdict and the over-pace alerts
-// instead of the bare allowance endpoint.
-func (a dailyAllowance) paceFloor() float64 { return limit(a.beforeToday - a.perDay - a.carry) }
+// instead of merely continuing from today's opening balance.
+func (a dailyAllowance) paceFloor() float64 { return a.floor }
 
 // cycleIdeal is the remainder an even pace would leave at that moment,
 // measured from the start of the allocation window to its reset. It is used
@@ -138,10 +140,20 @@ func (q quota) allowance(now time.Time) (dailyAllowance, bool) {
 	// day rollover) — only on the live balance vs the even-pace line.
 	boundary := q.Reset.Add(-q.Length).Add(time.Duration(plan.Day) * allocationDay)
 	carry := before - cycleIdeal(q, boundary)
+	// The pace floor is the even-pace remainder at the end of today: the
+	// cumulative schedule ((day+1) allowances consumed), independent of
+	// the opening balance and of surplus/deficit. For the whole-day
+	// windows every provider uses this equals before-perDay-carry; taking
+	// it from the schedule keeps the marker cumulative by construction.
+	floor := 0.0
+	if endOfToday := boundary.Add(allocationDay); endOfToday.Before(q.Reset) {
+		floor = cycleIdeal(q, endOfToday)
+	}
 	return dailyAllowance{
 		beforeToday: before,
 		perDay:      perDay,
 		carry:       carry,
+		floor:       floor,
 	}, true
 }
 
