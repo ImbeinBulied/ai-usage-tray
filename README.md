@@ -230,10 +230,9 @@ app's files.
 ```text
 outputs/
   usage-go/              Go application for Windows and Linux
-  usage-*.html           Design and interaction previews
 work/
-  *.png                  Development screenshots
-  *.ps1                  Local verification and prototyping scripts
+  go-live-*.png          Dashboard screenshots embedded in this README
+  go/                    Local Go toolchain (ignored; see go.dev to reinstall)
 ```
 
 See [`outputs/usage-go/README.md`](outputs/usage-go/README.md) for additional

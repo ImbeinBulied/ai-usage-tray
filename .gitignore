@@ -12,12 +12,20 @@ work/t3-reference/
 # Timestamped pre-rebuild binary backups: keep newest locally, builds are reproducible from git
 *.bak
 
-# Tray screenshots captured for chat display (kept outside the repo; ignore if regenerated here)
-/work/tray-*.png
-
 # Transient widget/probe run outputs
 /work/*.err
 /work/*provider-check*.txt
+
+# Design previews and dev-probe artifacts: removed from the repo, regenerate locally only if needed
+/design-demos/
+/outputs/*.html
+/work/*.ps1
+/work/*.cs
+/work/*.xml
+/work/*.md
+/work/daily-pace-check/
+/work/*.png
+!/work/go-live-*.png
 
 # Editor / OS junk
 .vscode/
