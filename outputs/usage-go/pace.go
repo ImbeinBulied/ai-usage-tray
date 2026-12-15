@@ -24,15 +24,12 @@ func (a dailyAllowance) variance(left float64) (under, over float64) {
 	return max(0, a.carry-spent), max(0, spent-a.carry-a.perDay)
 }
 
-// leftToday is how much of today's fresh allowance is still available:
-// today's flat allowance minus what was spent today, regardless of any
-// carried surplus or deficit. Carryover is reported separately by the
-// pace verdict (variance), and the cumulative marker likewise ignores
-// it. The result is capped at the actual balance so a depleted window
-// never shows more allowance than remains.
+// leftToday is how much of today's allowance is still available. Surplus is
+// spent first, so it does not drop until the carry is used up; a deficit
+// reduces it from the start of the day.
 func (a dailyAllowance) leftToday(left float64) float64 {
-	spentToday := max(0, a.beforeToday-left)
-	return max(0, min(left, a.perDay-spentToday))
+	spent := max(0, a.beforeToday-left)
+	return max(0, a.perDay-max(0, spent-a.carry))
 }
 
 // paceFloor is the lowest end-of-day balance that still ends today on pace:
@@ -137,13 +134,10 @@ func (q quota) allowance(now time.Time) (dailyAllowance, bool) {
 	perDay := 100 / float64(days)
 	// Carry is signed against the even-pace ideal at today's boundary:
 	// surplus is spent before today's allowance, deficit is repaid out of
-	// it. Since spent−carry simplifies to ideal−left, the verdict (which
-	// reports carryover in the PACE section) and the marker floor do not
-	// depend on how accurately OpeningLeft located today's start (e.g.
-	// the tray being away at the day rollover) — only on the live balance
-	// vs the even-pace line. LEFT TODAY is the exception: today's spend
-	// needs an opening balance, so on a missed-rollover day it reflects
-	// the opening estimate.
+	// it. Since spent−carry simplifies to ideal−left, the verdict, the
+	// left-today figure and the marker floor do not depend on how accurately
+	// OpeningLeft located today's start (e.g. the tray being away at the
+	// day rollover) — only on the live balance vs the even-pace line.
 	boundary := q.Reset.Add(-q.Length).Add(time.Duration(plan.Day) * allocationDay)
 	carry := before - cycleIdeal(q, boundary)
 	// The pace floor is the even-pace remainder at the end of today: the
