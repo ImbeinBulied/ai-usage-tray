@@ -48,9 +48,10 @@ func main() {
 	loadAlertSettings()
 	loadProviderHealth()
 	loadPacePlans()
-	loadMonthlyTokens(time.Now())
-	loadLiveTPS(time.Now())
 	loadUsageCache(data, time.Now())
+	// Token/TPS scans run in the background; the tray loop repaints when
+	// localRefreshDoneCh fires.
+	requestLocalRefresh()
 	systray.SetTitle(trayTitle)
 	systray.Run(runTray, nil)
 }
@@ -247,8 +248,7 @@ func runTray() {
 				dashboardHealth = false
 				dashboardTokens = true
 				dashboardTPS = false
-				loadMonthlyTokens(time.Now())
-				loadLiveTPS(time.Now())
+				requestLocalRefresh()
 				syncLivePoll()
 				widget.update("", time.Now())
 			case <-compact.ClickedCh:
@@ -269,16 +269,13 @@ func runTray() {
 			case action := <-widgetActions:
 				switch action {
 				case "refresh":
-					loadMonthlyTokens(time.Now())
+					requestLocalRefresh()
 					startRefresh(true)
 				case "dashboard-open":
 					dashboardOpen = true
 					if !dashboardHealth {
 						now := time.Now()
-						loadLiveTPS(now)
-						if !dashboardTPS {
-							loadMonthlyTokens(now)
-						}
+						requestLocalRefresh()
 						widget.update("", now)
 					}
 					syncLivePoll()
@@ -304,8 +301,7 @@ func runTray() {
 					if dashboardTokens {
 						dashboardHealth = false
 						dashboardTPS = false
-						loadMonthlyTokens(time.Now())
-						loadLiveTPS(time.Now())
+						requestLocalRefresh()
 					}
 					syncLivePoll()
 					widget.update("", time.Now())
@@ -313,8 +309,7 @@ func runTray() {
 					dashboardTokens = true
 					dashboardHealth = false
 					dashboardTPS = false
-					loadMonthlyTokens(time.Now())
-					loadLiveTPS(time.Now())
+					requestLocalRefresh()
 					syncLivePoll()
 					widget.update("", time.Now())
 				case "tps":
@@ -322,7 +317,7 @@ func runTray() {
 					if dashboardTPS {
 						dashboardHealth = false
 						dashboardTokens = false
-						loadLiveTPS(time.Now())
+						requestLocalRefresh()
 					}
 					syncLivePoll()
 					widget.update("", time.Now())
@@ -330,7 +325,7 @@ func runTray() {
 					dashboardTPS = true
 					dashboardHealth = false
 					dashboardTokens = false
-					loadLiveTPS(time.Now())
+					requestLocalRefresh()
 					syncLivePoll()
 					widget.update("", time.Now())
 				case "quit":
@@ -371,13 +366,12 @@ func runTray() {
 			case <-poll:
 				poll = nil
 				startRefresh(false)
+			case <-localRefreshDoneCh:
+				widget.update("", time.Now())
 			case <-livePoll:
 				if dashboardOpen && !dashboardHealth {
 					now := time.Now()
-					loadLiveTPS(now)
-					if !dashboardTPS {
-						loadMonthlyTokens(now)
-					}
+					requestLocalRefresh()
 					widget.update("", now)
 					livePoll = time.After(4 * time.Second)
 				} else {
@@ -400,9 +394,9 @@ func runTray() {
 					}
 				}
 				setProviderNextAttempt(checking, next)
+				saveProviderHealth()
 				applyUsage(data, result, now)
-				loadMonthlyTokens(now)
-				loadLiveTPS(now)
+				requestLocalRefresh()
 				drawUsage(now)
 				refresh.Enable()
 				status = providerHealthSummary(now)

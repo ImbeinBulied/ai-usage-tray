@@ -314,21 +314,66 @@ func openCode() (quotas, error) {
 	return t3Fallback(result, err, openCodeT3Cache)
 }
 
-func openCodeLive() (quotas, error) {
-	key := strings.TrimSpace(os.Getenv("OPENCODE_API_KEY"))
-	if path := os.Getenv("OPENCODE_GO_KEY_FILE"); key == "" && path != "" {
-		content, err := os.ReadFile(path)
-		if err != nil {
-			return nil, errors.New("OpenCode Go key file unavailable")
-		}
-		key = strings.TrimSpace(string(content))
+// openCodeKeyCache remembers a resolved key file's contents keyed by its
+// (path, size, modtime) stamp; the refresh loop runs every minute and
+// re-reading auth.json each time is pure waste while it is unchanged.
+var openCodeKeyCache struct {
+	sync.Mutex
+	path  string
+	size  int64
+	mod   int64
+	value string
+}
+
+func cachedKeyFile(path string, read func() (string, error)) (string, error) {
+	info, statErr := os.Stat(path)
+	openCodeKeyCache.Lock()
+	defer openCodeKeyCache.Unlock()
+	if statErr == nil && openCodeKeyCache.path == path &&
+		openCodeKeyCache.size == info.Size() && openCodeKeyCache.mod == info.ModTime().UnixNano() {
+		return openCodeKeyCache.value, nil
 	}
-	if key == "" {
-		var auth map[string]struct{ Key string }
-		if dataHome := openCodeDataHome(); dataHome != "" {
-			_ = readJSON(filepath.Join(dataHome, "opencode", "auth.json"), &auth)
-			key = auth["opencode-go"].Key
-		}
+	value, err := read()
+	if err != nil {
+		return "", err
+	}
+	if statErr == nil {
+		openCodeKeyCache.path = path
+		openCodeKeyCache.size = info.Size()
+		openCodeKeyCache.mod = info.ModTime().UnixNano()
+		openCodeKeyCache.value = value
+	}
+	return value, nil
+}
+
+func openCodeGoKey() (string, error) {
+	if key := strings.TrimSpace(os.Getenv("OPENCODE_API_KEY")); key != "" {
+		return key, nil
+	}
+	if path := os.Getenv("OPENCODE_GO_KEY_FILE"); path != "" {
+		return cachedKeyFile(path, func() (string, error) {
+			content, err := os.ReadFile(path)
+			if err != nil {
+				return "", errors.New("OpenCode Go key file unavailable")
+			}
+			return strings.TrimSpace(string(content)), nil
+		})
+	}
+	if dataHome := openCodeDataHome(); dataHome != "" {
+		path := filepath.Join(dataHome, "opencode", "auth.json")
+		return cachedKeyFile(path, func() (string, error) {
+			var auth map[string]struct{ Key string }
+			_ = readJSON(path, &auth)
+			return auth["opencode-go"].Key, nil
+		})
+	}
+	return "", nil
+}
+
+func openCodeLive() (quotas, error) {
+	key, keyErr := openCodeGoKey()
+	if keyErr != nil {
+		return nil, keyErr
 	}
 	if key == "" {
 		return nil, errors.New("OpenCode Go sign-in unavailable")

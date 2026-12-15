@@ -7,7 +7,7 @@ Build from this directory with Go 1.22 or newer.
 Use a desktop with a StatusNotifierItem tray and a D-Bus session. KDE Plasma supports this directly. On GNOME, enable an AppIndicator extension if your desktop does not already provide one. The graphical widget uses Python 3 with Tk (the `python3-tkinter` package on Fedora) and an X11 display. KDE Wayland sessions can use XWayland.
 
 ```sh
-go build -o usage-tray .
+go build -trimpath -ldflags="-s -w" -o usage-tray .
 ./usage-tray
 ```
 
@@ -20,7 +20,7 @@ The tray reads Codex from the signed-in `codex` CLI on `PATH`, OpenCode Go from 
 ## Windows
 
 ```powershell
-go build -ldflags="-H windowsgui" -o UsageTray.exe .
+go build -trimpath -ldflags="-s -w -H windowsgui" -o UsageTray.exe .
 ```
 
 The Windows executable uses the floating widget and dashboard. Right-click the

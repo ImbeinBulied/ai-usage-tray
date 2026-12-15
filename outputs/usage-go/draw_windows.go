@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"math"
 	"time"
 	"unsafe"
@@ -23,17 +22,32 @@ var (
 
 type painter uintptr
 
+// Solid brushes are cached per color for the process lifetime: a single
+// dashboard paint issues hundreds of fills, each of which used to
+// CreateSolidBrush+DeleteObject around the FillRect.
+var brushes = map[color]uintptr{}
+
 func (d painter) fill(x, y, ww, hh int, c color) {
 	if ww <= 0 || hh <= 0 {
 		return
 	}
 	r := rect{int32(x), int32(y), int32(x + ww), int32(y + hh)}
-	b := g("CreateSolidBrush", uintptr(c))
+	b := brushes[c]
+	if b == 0 {
+		b = g("CreateSolidBrush", uintptr(c))
+		brushes[c] = b
+	}
 	u("FillRect", uintptr(d), uintptr(unsafe.Pointer(&r)), b)
-	g("DeleteObject", b)
 }
+
+type fontKey struct {
+	face   string
+	size   int
+	weight int
+}
+
 func font(face string, size, weight int) uintptr {
-	id := fmt.Sprintf("%s:%d:%d", face, size, weight)
+	id := fontKey{face, size, weight}
 	if f := fonts[id]; f != 0 {
 		return f
 	}
@@ -78,9 +92,37 @@ func sweep(dx, dy, left float64) bool {
 	}
 	return angle <= left/100*2*math.Pi
 }
+
+type iconCacheKey struct {
+	leftBits uint64
+	ok       bool
+	deep     color
+	alert    string
+}
+
+var (
+	iconCacheValid bool
+	iconCacheKeyV  iconCacheKey
+	iconCachePx    [iconSize * iconSize]uint32
+)
+
 func paintIcon(d painter) {
 	q, ok := data["Codex/Weekly"]
 	deep := deepSeekAccent()
+	key := iconCacheKey{math.Float64bits(q.Left), ok, deep, alertPeriod}
+	if iconCacheValid && iconCacheKeyV == key {
+		header := struct {
+			Size                   uint32
+			Width, Height          int32
+			Planes, Bits           uint16
+			Compression, ImageSize uint32
+			XPels, YPels           int32
+			Used, Important        uint32
+		}{Size: 40, Width: iconSize, Height: -iconSize, Planes: 1, Bits: 32}
+		g("SetDIBitsToDevice", uintptr(d), 0, 0, iconSize, iconSize, 0, 0, 0, iconSize,
+			uintptr(unsafe.Pointer(&iconCachePx[0])), uintptr(unsafe.Pointer(&header)), 0)
+		return
+	}
 	R := iconRadius()
 	half := float64(iconSize) / 2
 	edge := R * R
@@ -132,6 +174,9 @@ func paintIcon(d painter) {
 			pixels[y*iconSize+x] = red/count<<16 | green/count<<8 | blue/count
 		}
 	}
+	iconCachePx = pixels
+	iconCacheKeyV = key
+	iconCacheValid = true
 	header := struct {
 		Size                   uint32
 		Width, Height          int32
@@ -143,7 +188,45 @@ func paintIcon(d painter) {
 	g("SetDIBitsToDevice", uintptr(d), 0, 0, iconSize, iconSize, 0, 0, 0, iconSize,
 		uintptr(unsafe.Pointer(&pixels[0])), uintptr(unsafe.Pointer(&header)), 0)
 }
+
+// Per-window double buffers are kept for reuse: creating a compatible DC
+// and bitmap on every paint (the pill animates at 60fps) was pure churn.
+type paintBuffer struct {
+	dc       uintptr
+	bitmap   uintptr
+	previous uintptr
+	ww, hh   uintptr
+}
+
+var paintBuffers = map[uintptr]*paintBuffer{}
+
+func paintBufferFor(hwnd, dc, ww, hh uintptr) *paintBuffer {
+	buf := paintBuffers[hwnd]
+	if buf != nil && buf.ww == ww && buf.hh == hh {
+		return buf
+	}
+	if buf != nil {
+		g("SelectObject", buf.dc, buf.previous)
+		g("DeleteObject", buf.bitmap)
+		g("DeleteDC", buf.dc)
+	}
+	mem := g("CreateCompatibleDC", dc)
+	if mem == 0 {
+		return nil
+	}
+	bitmap := g("CreateCompatibleBitmap", dc, ww, hh)
+	if bitmap == 0 {
+		g("DeleteDC", mem)
+		return nil
+	}
+	previous := g("SelectObject", mem, bitmap)
+	buf = &paintBuffer{dc: mem, bitmap: bitmap, previous: previous, ww: ww, hh: hh}
+	paintBuffers[hwnd] = buf
+	return buf
+}
+
 func paintWindow(hwnd uintptr) {
+	paintStart := time.Now()
 	var ps paint
 	dc := u("BeginPaint", hwnd, uintptr(unsafe.Pointer(&ps)))
 	defer u("EndPaint", hwnd, uintptr(unsafe.Pointer(&ps)))
@@ -153,18 +236,11 @@ func paintWindow(hwnd uintptr) {
 	if ww == 0 || hh == 0 {
 		return
 	}
-	mem := g("CreateCompatibleDC", dc)
-	if mem == 0 {
+	buf := paintBufferFor(hwnd, dc, ww, hh)
+	if buf == nil {
 		return
 	}
-	defer g("DeleteDC", mem)
-	bitmap := g("CreateCompatibleBitmap", dc, ww, hh)
-	if bitmap == 0 {
-		return
-	}
-	defer g("DeleteObject", bitmap)
-	previous := g("SelectObject", mem, bitmap)
-	defer g("SelectObject", mem, previous)
+	mem := buf.dc
 	d := painter(mem)
 	now := time.Now()
 	switch hwnd {
@@ -180,4 +256,9 @@ func paintWindow(hwnd uintptr) {
 		d.fill(0, 0, int(ww), int(hh), dark)
 	}
 	g("BitBlt", dc, 0, 0, ww, hh, mem, 0, 0, 0x00cc0020)
+	if perfLogPath != "" {
+		if dur := time.Since(paintStart); dur > 4*time.Millisecond {
+			perfLog("slow paint hwnd=%d %s", hwnd, dur.Round(100*time.Microsecond))
+		}
+	}
 }

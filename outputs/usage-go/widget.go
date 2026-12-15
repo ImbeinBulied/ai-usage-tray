@@ -325,6 +325,8 @@ func t3SnapshotLabel() string {
 }
 
 func paintDashboard(d painter, now time.Time, drawButtons bool) {
+	unlock := lockTokenSnapshots()
+	defer unlock()
 	if dashboardHealth {
 		paintHealthPanel(d, now, drawButtons)
 		return
@@ -1189,6 +1191,8 @@ func paintOthers(d painter, now time.Time) {
 	}
 }
 func paintHover(d painter, now time.Time) {
+	unlock := lockTokenSnapshots()
+	defer unlock()
 	d.fill(0, 0, hoverWidth, hoverHeight, rule)
 	d.fill(1, 1, hoverWidth-2, hoverHeight-2, paper)
 	dim := dimColor()

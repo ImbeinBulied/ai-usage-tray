@@ -108,13 +108,15 @@ func recordProviderResult(selected refreshSelection, result refreshResult, now t
 	saveProviderHealth()
 }
 
+// setProviderNextAttempt updates in-memory state only; the caller saves
+// once (recordProviderResult then setProviderNextAttempt back-to-back used
+// to write the health file twice per refresh).
 func setProviderNextAttempt(selected refreshSelection, next [len(providers)]time.Time) {
 	for i := range providers {
 		if selected[i] {
 			providerStatus[i].NextAttempt = next[i]
 		}
 	}
-	saveProviderHealth()
 }
 
 func providerHealthSummary(now time.Time) string {

@@ -84,6 +84,28 @@ type liveCacheSummary struct {
 
 var liveCache liveCacheSummary
 
+// liveMu guards publication of liveTPS/liveCache (background scans publish
+// while painters read; see localrefresh.go).
+var liveMu sync.RWMutex
+
+// lockTokenSnapshots holds read locks on both published summaries for one
+// paint. Paint entry points (paintDashboard, paintHover) are its only
+// callers; loaders take the matching write lock only to publish.
+func lockTokenSnapshots() func() {
+	monthlyTokensMu.RLock()
+	liveMu.RLock()
+	return func() {
+		liveMu.RUnlock()
+		monthlyTokensMu.RUnlock()
+	}
+}
+
+func liveTPSUpdatedAt() time.Time {
+	liveMu.RLock()
+	defer liveMu.RUnlock()
+	return liveTPS.UpdatedAt
+}
+
 // totalInputCacheTotals normalizes sources whose input count already
 // includes the cached subset (Codex, T3 turns): uncached is the remainder.
 func totalInputCacheTotals(input, cached, creation int64) tokenUsageTotals {
@@ -146,23 +168,43 @@ func openSQLiteReadOnly(path string) (*sql.DB, error) {
 }
 
 func loadLiveTPS(now time.Time) {
+	// The three sources are independent; scan them concurrently and
+	// concatenate in the original order afterwards.
+	type scanned struct {
+		tps   []tpsSample
+		cache []liveCacheSample
+	}
+	var ocRes, codexRes, agRes scanned
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		if dbPath := openCodeDBFile(); dbPath != "" {
+			ocRes.tps, ocRes.cache = scanOpenCodeTPS(dbPath, openCodeLiveScanLimit)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if dir := codexSessionsDir(); dir != "" {
+			codexRes.tps, codexRes.cache = scanCodexTPS(dir, 40)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if t3Path := t3StateDBFile(); t3Path != "" {
+			agRes.tps, agRes.cache = scanAntigravityTPS(t3Path, 200)
+		}
+	}()
+	wg.Wait()
+
 	var all []tpsSample
 	var cacheSamples []liveCacheSample
-	if dbPath := openCodeDBFile(); dbPath != "" {
-		tps, cache := scanOpenCodeTPS(dbPath, openCodeLiveScanLimit)
-		all = append(all, tps...)
-		cacheSamples = append(cacheSamples, cache...)
+	for _, r := range []scanned{ocRes, codexRes, agRes} {
+		all = append(all, r.tps...)
+		cacheSamples = append(cacheSamples, r.cache...)
 	}
-	if dir := codexSessionsDir(); dir != "" {
-		tps, cache := scanCodexTPS(dir, 40)
-		all = append(all, tps...)
-		cacheSamples = append(cacheSamples, cache...)
-	}
-	if t3Path := t3StateDBFile(); t3Path != "" {
-		tps, cache := scanAntigravityTPS(t3Path, 200)
-		all = append(all, tps...)
-		cacheSamples = append(cacheSamples, cache...)
-	}
+	liveMu.Lock()
+	defer liveMu.Unlock()
 	if len(cacheSamples) > 0 {
 		liveCache = aggregateLiveCache(cacheSamples, now)
 	}
@@ -217,7 +259,7 @@ type openCodeMessageData struct {
 	} `json:"tokens"`
 }
 
-func scanOpenCodeTPS(dbPath string, limit int) ([]tpsSample, []liveCacheSample) {
+func scanOpenCodeTPSUncached(dbPath string, limit int) ([]tpsSample, []liveCacheSample) {
 	db, err := openSQLiteReadOnly(dbPath)
 	if err != nil {
 		return nil, nil
@@ -476,7 +518,7 @@ type t3TurnPayload struct {
 	} `json:"turnTokenUsage"`
 }
 
-func scanAntigravityTPS(dbPath string, limit int) ([]tpsSample, []liveCacheSample) {
+func scanAntigravityTPSUncached(dbPath string, limit int) ([]tpsSample, []liveCacheSample) {
 	db, err := openSQLiteReadOnly(dbPath)
 	if err != nil {
 		return nil, nil

@@ -1,8 +1,6 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -11,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -86,6 +85,16 @@ type monthlyTokenUsage struct {
 
 var monthlyTokens monthlyTokenUsage
 
+// monthlyTokensMu guards publication of monthlyTokens: scans run on a
+// background goroutine (see localrefresh.go) while painters read it.
+var monthlyTokensMu sync.RWMutex
+
+func storeMonthlyTokens(v monthlyTokenUsage) {
+	monthlyTokensMu.Lock()
+	monthlyTokens = v
+	monthlyTokensMu.Unlock()
+}
+
 func tokenUsageCacheFile() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -136,10 +145,7 @@ func pickMonthlySummary(entries []tokenUsageEntry, monthStart time.Time) tokenUs
 func loadMonthlyTokens(now time.Time) {
 	var entries []tokenUsageEntry
 	if path := tokenUsageCacheFile(); path != "" {
-		var cache tokenUsageCache
-		if readJSON(path, &cache) == nil {
-			entries = cache.Entries
-		}
+		entries, _ = loadTokenUsageEntries(path)
 	}
 	hasCache := len(entries) > 0
 	location := now.Location()
@@ -164,19 +170,46 @@ func loadMonthlyTokens(now time.Time) {
 	// cache first.
 	extra := map[string]map[string]map[string]int64{}
 	scanned := false
-	if delta, ok := scanCodexSessionTokens(codexSessionsDir(), month, latest.ReadAt); ok {
-		extra["codex"] = delta
+	// The four delta sources are independent; scan them concurrently.
+	// (Monthly and TPS loads also run concurrently with each other, and
+	// all of them are served from per-file/per-DB result caches when the
+	// underlying stores have not changed since the previous scan.)
+	monthEnd := month.AddDate(0, 1, 0)
+	var codexDelta map[string]map[string]int64
+	var codexOK bool
+	var openCodeDelta, antigravityDelta, cliDelta map[string]map[string]int64
+	var wg sync.WaitGroup
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		codexDelta, codexOK = scanCodexSessionTokens(codexSessionsDir(), month, latest.ReadAt)
+	}()
+	go func() {
+		defer wg.Done()
+		openCodeDelta = scanOpenCodeTokenDelta(openCodeDBFile(), month, monthEnd, latest.ReadAt, location)
+	}()
+	go func() {
+		defer wg.Done()
+		antigravityDelta = scanAntigravityTokenDelta(t3StateDBFile(), month, monthEnd, latest.ReadAt, location)
+	}()
+	go func() {
+		defer wg.Done()
+		cliDelta = scanAntigravityCLITokenDelta(antigravityCLIConversationsDir(), month, monthEnd, latest.ReadAt, location)
+	}()
+	wg.Wait()
+	if codexOK {
+		extra["codex"] = codexDelta
 		scanned = true
 	}
-	if delta := scanOpenCodeTokenDelta(openCodeDBFile(), month, month.AddDate(0, 1, 0), latest.ReadAt, location); len(delta) > 0 {
-		extra["opencode"] = delta
+	if len(openCodeDelta) > 0 {
+		extra["opencode"] = openCodeDelta
 		scanned = true
 	}
-	if delta := scanAntigravityTokenDelta(t3StateDBFile(), month, month.AddDate(0, 1, 0), latest.ReadAt, location); len(delta) > 0 {
-		extra["antigravity"] = delta
+	if len(antigravityDelta) > 0 {
+		extra["antigravity"] = antigravityDelta
 		scanned = true
 	}
-	if delta := scanAntigravityCLITokenDelta(antigravityCLIConversationsDir(), month, month.AddDate(0, 1, 0), latest.ReadAt, location); len(delta) > 0 {
+	if delta := cliDelta; len(delta) > 0 {
 		if extra["antigravity"] == nil {
 			extra["antigravity"] = map[string]map[string]int64{}
 		}
@@ -196,7 +229,7 @@ func loadMonthlyTokens(now time.Time) {
 	if scanned {
 		latest.ReadAt = now
 	}
-	monthlyTokens = aggregateMonthlyTokens(latest, extra, now)
+	storeMonthlyTokens(aggregateMonthlyTokens(latest, extra, now))
 }
 
 type codexSessionLine struct {
@@ -230,7 +263,10 @@ type codexTokenUsage struct {
 // scanCodexSessionTokens returns tokens by day, then model, for events in
 // month after the given time. With a non-zero after it walks the whole
 // sessions tree (sessions started in an earlier month can continue into
-// this one) but only parses files modified after that time.
+// this one) but only parses files modified after that time. Files are
+// parsed in parallel and their parsed contributions are cached by
+// (path, size, modtime) — session logs are append-only, so unchanged files
+// (the vast majority on a repeat scan) never re-parse.
 func scanCodexSessionTokens(dir string, month time.Time, after time.Time) (map[string]map[string]int64, bool) {
 	if dir == "" {
 		return nil, false
@@ -243,96 +279,71 @@ func scanCodexSessionTokens(dir string, month time.Time, after time.Time) (map[s
 	if _, err := os.Stat(walkRoot); err != nil {
 		return nil, false
 	}
-	monthKey := month.Format("2006-01")
-	totals := map[string]map[string]int64{}
+	type candidate struct {
+		path string
+		info os.FileInfo
+	}
+	var files []candidate
 	_ = filepath.WalkDir(walkRoot, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
 			return nil
 		}
-		if !after.IsZero() {
-			info, statErr := entry.Info()
-			if statErr != nil || !info.ModTime().After(after) {
-				return nil
-			}
+		info, statErr := entry.Info()
+		if statErr != nil {
+			return nil
 		}
-		scanCodexSessionFile(path, monthKey, month.Location(), after, totals)
+		if !after.IsZero() && !info.ModTime().After(after) {
+			return nil
+		}
+		files = append(files, candidate{path, info})
 		return nil
 	})
-	return totals, true
-}
-
-func scanCodexSessionFile(path, monthKey string, loc *time.Location, after time.Time, totals map[string]map[string]int64) {
-	file, err := os.Open(path)
-	if err != nil {
-		return
-	}
-	defer file.Close()
-
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	model := ""
-	var prevTotal *codexTokenUsage
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		// Only turn_context (model) and token_count events add totals.
-		if len(line) == 0 || (!bytes.Contains(line, []byte("turn_context")) && !bytes.Contains(line, []byte("token_count"))) {
-			continue
-		}
-		var record codexSessionLine
-		if json.Unmarshal(line, &record) != nil {
-			continue
-		}
-		switch record.Type {
-		case "turn_context":
-			var ctx codexTurnContext
-			if json.Unmarshal(record.Payload, &ctx) == nil && ctx.Model != "" {
-				model = ctx.Model
-			}
-		case "event_msg":
-			var event codexTokenCountEvent
-			if json.Unmarshal(record.Payload, &event) != nil || event.Type != "token_count" || event.Info == nil {
-				continue
-			}
-			if event.Info.TotalTokenUsage != nil {
-				if prevTotal != nil && *prevTotal == *event.Info.TotalTokenUsage {
+	loc := month.Location()
+	monthKey := month.Format("2006-01")
+	totals := map[string]map[string]int64{}
+	var totalsMu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for _, f := range files {
+		wg.Add(1)
+		go func(f candidate) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			local := map[string]map[string]int64{}
+			for _, c := range codexTokenContributions(f.path, f.info) {
+				if !after.IsZero() && !c.At.After(after) {
 					continue
 				}
-				copied := *event.Info.TotalTokenUsage
-				prevTotal = &copied
+				if c.At.In(loc).Format("2006-01") != monthKey {
+					continue
+				}
+				dayKey := c.At.In(loc).Format("2006-01-02")
+				if local[dayKey] == nil {
+					local[dayKey] = map[string]int64{}
+				}
+				local[dayKey][c.Model] += c.Count
 			}
-			if model == "" || event.Info.LastTokenUsage == nil {
-				continue
-			}
-			ts, err := time.Parse(time.RFC3339Nano, record.Timestamp)
-			if err != nil {
-				continue
-			}
-			if !after.IsZero() && !ts.After(after) {
-				continue
-			}
-			if ts.In(loc).Format("2006-01") != monthKey {
-				continue
-			}
-			lu := event.Info.LastTokenUsage
-			count := lu.InputTokens + lu.OutputTokens
-			if event.Info.LastUsageIncludesReasoning != nil && !*event.Info.LastUsageIncludesReasoning {
-				count += lu.ReasoningOutputTokens
-			}
-			if count > 0 {
-				dayKey := ts.In(loc).Format("2006-01-02")
+			totalsMu.Lock()
+			for dayKey, models := range local {
 				if totals[dayKey] == nil {
 					totals[dayKey] = map[string]int64{}
 				}
-				totals[dayKey][model] += count
+				for model, n := range models {
+					totals[dayKey][model] += n
+				}
 			}
-		}
+			totalsMu.Unlock()
+		}(f)
 	}
+	wg.Wait()
+	return totals, true
 }
 
 // scanOpenCodeTokenDelta sums OpenCode assistant-message tokens from the
 // local OpenCode DB for messages in [monthStart, monthEnd) created after
 // `after`, by day then model. Returns nil when the DB is unavailable.
-func scanOpenCodeTokenDelta(dbPath string, monthStart, monthEnd, after time.Time, loc *time.Location) map[string]map[string]int64 {
+func scanOpenCodeTokenDeltaUncached(dbPath string, monthStart, monthEnd, after time.Time, loc *time.Location) map[string]map[string]int64 {
 	if dbPath == "" {
 		return nil
 	}
@@ -393,7 +404,7 @@ func scanOpenCodeTokenDelta(dbPath string, monthStart, monthEnd, after time.Time
 // scanAntigravityTokenDelta sums Antigravity turn tokens from T3's local
 // state DB for turns in [monthStart, monthEnd) completed after `after`, by
 // day then model. Returns nil when the DB is unavailable.
-func scanAntigravityTokenDelta(dbPath string, monthStart, monthEnd, after time.Time, loc *time.Location) map[string]map[string]int64 {
+func scanAntigravityTokenDeltaUncached(dbPath string, monthStart, monthEnd, after time.Time, loc *time.Location) map[string]map[string]int64 {
 	if dbPath == "" {
 		return nil
 	}
@@ -491,46 +502,45 @@ func scanAntigravityCLITokenDelta(dir string, monthStart, monthEnd, after time.T
 		cutoff = monthStart
 	}
 	totals := map[string]map[string]int64{}
-	for _, path := range files {
+	// Parse (or reuse cached parses of) the databases in parallel; the
+	// window filters below then run over the cached step lists, which is
+	// what makes repeat scans against an unchanged-but-recently-active
+	// database nearly free.
+	type parsed struct {
+		model string
+		steps []cliStep
+		ok    bool
+	}
+	results := make([]parsed, len(files))
+	var wg sync.WaitGroup
+	for i, path := range files {
 		if !fileChangedAfter(path, cutoff) {
 			continue
 		}
-		db, err := openSQLiteReadOnly(path)
-		if err != nil {
+		wg.Add(1)
+		go func(i int, path string) {
+			defer wg.Done()
+			model, steps, ok := cliDBSteps(path)
+			results[i] = parsed{model, steps, ok}
+		}(i, path)
+	}
+	wg.Wait()
+	pruneCLICache(files)
+	for _, r := range results {
+		if !r.ok {
 			continue
 		}
-		model := antigravityCLIModel(db)
-		rows, err := db.Query(`SELECT metadata FROM steps`)
-		if err == nil {
-			for rows.Next() {
-				var blob []byte
-				if rows.Scan(&blob) != nil || len(blob) == 0 {
-					continue
-				}
-				top := parseProtoFields(blob)
-				stamp := parseProtoFields(protoBytes(top, 1))
-				sec := protoUvarint(stamp, 1)
-				if sec == 0 {
-					continue
-				}
-				ts := time.Unix(int64(sec), int64(protoUvarint(stamp, 2))).UTC()
-				if ts.Before(monthStart) || !ts.Before(monthEnd) || !ts.After(after) {
-					continue
-				}
-				usage := parseProtoFields(protoBytes(top, 9))
-				count := protoUvarint(usage, 2) + protoUvarint(usage, 5) + protoUvarint(usage, 3)
-				if count == 0 {
-					continue
-				}
-				dayKey := ts.In(loc).Format("2006-01-02")
-				if totals[dayKey] == nil {
-					totals[dayKey] = map[string]int64{}
-				}
-				totals[dayKey][model] += int64(count)
+		for _, step := range r.steps {
+			ts := step.At
+			if ts.Before(monthStart) || !ts.Before(monthEnd) || !ts.After(after) {
+				continue
 			}
-			rows.Close()
+			dayKey := ts.In(loc).Format("2006-01-02")
+			if totals[dayKey] == nil {
+				totals[dayKey] = map[string]int64{}
+			}
+			totals[dayKey][r.model] += step.Count
 		}
-		db.Close()
 	}
 	return totals
 }

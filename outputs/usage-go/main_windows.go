@@ -37,7 +37,26 @@ func g(n string, a ...uintptr) uintptr { return call(gdi, gp, n, a...) }
 
 //go:uintptrescapes
 func k(n string, a ...uintptr) uintptr { return call(kernel, kp, n, a...) }
-func wide(s string) *uint16            { p, _ := syscall.UTF16PtrFromString(s); return p }
+
+// wide converts to a NUL-terminated UTF-16 buffer, cached: painters pass
+// the same labels (fonts, buttons, provider names, percentages) hundreds
+// of times per second of animation, and the conversion allocates.
+var wideCache = map[string]*uint16{}
+
+func wide(s string) *uint16 {
+	if p := wideCache[s]; p != nil {
+		return p
+	}
+	p, err := syscall.UTF16PtrFromString(s)
+	if err != nil {
+		return p
+	}
+	if len(wideCache) >= 4096 {
+		wideCache = map[string]*uint16{}
+	}
+	wideCache[s] = p
+	return p
+}
 
 type point struct{ X, Y int32 }
 type rect struct{ L, T, R, B int32 }
@@ -89,15 +108,16 @@ var (
 	status                                      = "Loading usage…"
 	period, remainingPeriod, alertPeriod        string
 	lastMinute                                  int64 = -1
-	fonts                                             = map[string]uintptr{}
+	fonts                                             = map[fontKey]uintptr{}
 )
 
 const (
-	refreshMessage = 0x8001
-	doneMessage    = 0x8002
-	launcherClass  = "CodexUsageTrayGoWindow"
-	dashboardClass = "CodexUsageTrayGoDashboard"
-	previewClass   = "CodexUsageTrayGoHover"
+	refreshMessage   = 0x8001
+	doneMessage      = 0x8002
+	localDoneMessage = 0x8003
+	launcherClass    = "CodexUsageTrayGoWindow"
+	dashboardClass   = "CodexUsageTrayGoDashboard"
+	previewClass     = "CodexUsageTrayGoHover"
 )
 
 func cursor() point { var p point; u("GetCursorPos", uintptr(unsafe.Pointer(&p))); return p }
@@ -165,8 +185,10 @@ func showDashboard() {
 	u("ShowWindow", dashboard, 5)
 	u("SetForegroundWindow", dashboard)
 	redrawn(dashboard)
-	// Also catch clicks in non-activating windows while the dashboard is open.
-	u("SetTimer", launch, 3, 25, 0)
+	// Also catch clicks in non-activating windows while the dashboard is
+	// open. 200ms (was 25ms): click-away still feels instant, with 8x
+	// fewer idle wakeups while the dashboard sits open.
+	u("SetTimer", launch, 3, 200, 0)
 }
 func showHover() {
 	if hoverOpen || dashboardOpen || pressed {
@@ -299,8 +321,7 @@ func finishRefresh() {
 	refreshing = false
 	lastChecked = time.Now()
 	applyUsage(data, result, lastChecked)
-	loadMonthlyTokens(lastChecked)
-	loadLiveTPS(lastChecked)
+	requestLocalRefresh()
 	recordProviderResult(allProviders, result, lastChecked)
 	var next [len(providers)]time.Time
 	if result.Success == [len(providers)]bool{true, true, true} {
@@ -314,6 +335,7 @@ func finishRefresh() {
 		next[i] = nextRefresh
 	}
 	setProviderNextAttempt(allProviders, next)
+	saveProviderHealth()
 	status = providerHealthSummary(lastChecked)
 	publishAlerts(evaluateAlerts(result, lastChecked))
 	repaint()
@@ -387,8 +409,7 @@ func contextMenu() {
 		dashboardTokens = true
 		dashboardHealth = false
 		dashboardTPS = false
-		loadMonthlyTokens(time.Now())
-		loadLiveTPS(time.Now())
+		requestLocalRefresh()
 		showDashboard()
 		repaint()
 	case 3:
@@ -444,7 +465,7 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 			case 0x1b:
 				hideDashboard()
 			case 0x74:
-				loadMonthlyTokens(time.Now())
+				requestLocalRefresh()
 				startRefresh()
 
 			}
@@ -501,8 +522,7 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 				if dashboardTokens {
 					dashboardHealth = false
 					dashboardTPS = false
-					loadMonthlyTokens(time.Now())
-					loadLiveTPS(time.Now())
+					requestLocalRefresh()
 				}
 				redrawn(dashboard)
 			case inRect(x, y, rect{156, actionY, 200, actionY + 20}):
@@ -510,7 +530,7 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 				if dashboardTPS {
 					dashboardHealth = false
 					dashboardTokens = false
-					loadLiveTPS(time.Now())
+					requestLocalRefresh()
 				}
 				redrawn(dashboard)
 			case inRect(x, y, rect{204, actionY, 258, actionY + 20}):
@@ -521,7 +541,7 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 				}
 				redrawn(dashboard)
 			case inRect(x, y, rect{262, actionY, 356, actionY + 20}):
-				loadMonthlyTokens(time.Now())
+				requestLocalRefresh()
 				startRefresh()
 			}
 		}
@@ -549,11 +569,8 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 					repaint()
 				}
 				updatePill(now)
-				if dashboardOpen && !dashboardHealth && now.Sub(liveTPS.UpdatedAt) >= 4*time.Second {
-					loadLiveTPS(now)
-					if !dashboardTPS {
-						loadMonthlyTokens(now)
-					}
+				if dashboardOpen && !dashboardHealth && now.Sub(liveTPSUpdatedAt()) >= 4*time.Second {
+					requestLocalRefresh()
 					redrawn(dashboard)
 				}
 				if !now.Before(nextRefresh) {
@@ -617,6 +634,11 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 			finishRefresh()
 		}
 		return 0
+	case localDoneMessage:
+		if hwnd == launch {
+			repaint()
+		}
+		return 0
 	case 0x10:
 		if hwnd == dashboard {
 			hideDashboard()
@@ -651,9 +673,14 @@ func run() {
 	loadAlertSettings()
 	loadProviderHealth()
 	loadPacePlans()
-	loadMonthlyTokens(time.Now())
-	loadLiveTPS(time.Now())
 	loadUsageCache(data, time.Now())
+	// Local token/TPS scans run in the background (requestLocalRefresh);
+	// they used to block here, delaying the first window by ~0.3s.
+	onLocalRefreshDone = func() {
+		if launch != 0 {
+			user.NewProc("PostMessageW").Call(launch, localDoneMessage, 0, 0)
+		}
+	}
 	instance := k("GetModuleHandleW", 0)
 	callback := syscall.NewCallback(wnd)
 	for _, name := range []string{launcherClass, dashboardClass, previewClass, pillClass} {
@@ -681,7 +708,9 @@ func run() {
 	placeButton()
 	updateDeepSeek(time.Now())
 	u("ShowWindow", launch, 4)
+	perfLog("window shown after %s", time.Since(perfStart).Round(time.Millisecond))
 	updatePill(time.Now())
+	requestLocalRefresh()
 	startRefresh()
 	u("SetTimer", launch, 1, 1000, 0)
 	var msg message

@@ -32,6 +32,8 @@ type refreshSelection [len(providers)]bool
 var allProviders = refreshSelection{true, true, true}
 
 func fetchUsage(selected refreshSelection) refreshResult {
+	start := time.Now()
+	defer func() { perfLog("provider refresh %s", time.Since(start).Round(time.Millisecond)) }()
 	out := refreshResult{Data: quotas{}}
 	var results [len(providers)]quotas
 	var wg sync.WaitGroup
