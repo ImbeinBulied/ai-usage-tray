@@ -79,23 +79,39 @@ func TestCarriedPaceAndAllowanceRenderInDashboardAndHover(t *testing.T) {
 	plans = map[string]pacePlan{}
 	columns = []column{{"Gemini", "Weekly", "Antigravity/Gemini/Weekly"}}
 
-	for _, paint := range []func(painter, time.Time){
-		func(d painter, at time.Time) { paintDashboard(d, at, false) },
-		paintHover,
+	// The meter marker sits at the on-pace floor (71.4: opening minus the
+	// carried surplus and today's allowance), not at opening minus today's
+	// allowance alone (78.7). The tick is the 2px-wide fill drawn taller
+	// than the meter bar.
+	for _, paint := range []struct {
+		name       string
+		paint      func(painter, time.Time)
+		tickX      int
+		tickHeight int
+	}{
+		{"dashboard", func(d painter, at time.Time) { paintDashboard(d, at, false) }, 86 + 59, 11},
+		{"hover", paintHover, 12 + 79, 10},
 	} {
 		var commands []drawCommand
-		paint(painter{&commands}, now)
+		paint.paint(painter{&commands}, now)
 		text := map[string]bool{}
+		tickFound := false
 		for _, command := range commands {
 			if command.Kind == "text" {
 				text[command.Text] = true
 			}
+			if command.Kind == "fill" && command.W == 2 && command.H == paint.tickHeight && command.X == paint.tickX {
+				tickFound = true
+			}
 		}
 		if !text["7.3% under"] {
-			t.Errorf("carried surplus was not rendered as under pace (text: %v)", text)
+			t.Errorf("%s: carried surplus was not rendered as under pace (text: %v)", paint.name, text)
 		}
 		if !text["14.3%"] && !text["14.3% today"] {
-			t.Errorf("full daily allowance was not rendered (text: %v)", text)
+			t.Errorf("%s: full daily allowance was not rendered (text: %v)", paint.name, text)
+		}
+		if !tickFound {
+			t.Errorf("%s: pace marker tick at x=%d (height %d) was not rendered", paint.name, paint.tickX, paint.tickHeight)
 		}
 	}
 }

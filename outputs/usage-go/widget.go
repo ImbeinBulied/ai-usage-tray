@@ -103,7 +103,7 @@ func (d painter) meter(q quota, ok bool, x, y, ww, hh int, c, bg, mark color, no
 		return
 	}
 	if budget, yes := q.allowance(now); yes {
-		at := x + int(math.Round(float64(ww-1)*budget.afterToday/100))
+		at := x + int(math.Round(float64(ww-1)*budget.paceFloor()/100))
 		d.fill(at-1, y-2, 4, hh+4, bg)
 		d.fill(at, y-2, 2, hh+4, mark)
 	}

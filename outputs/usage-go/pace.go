@@ -11,29 +11,36 @@ const allocationDay = 24 * time.Hour
 
 type dailyAllowance struct {
 	beforeToday float64 // balance at the start of today
-	afterToday  float64 // balance if exactly today's allowance is spent
 	perDay      float64 // today's allowance
-	carry       float64 // unspent allowance carried in from earlier days
+	carry       float64 // signed carry-in: surplus (+) or deficit (−) vs even pace
 }
 
 // variance judges the verdict against the day's allowance. Carried surplus is
-// spent first: it shrinks the under-pace figure without touching today's
-// allowance, and only spending past both parts reads as over pace.
+// spent first and a carried deficit is repaid out of today's allowance, so
+// only spending past perDay+carry reads as over pace.
 func (a dailyAllowance) variance(left float64) (under, over float64) {
 	spent := max(0, a.beforeToday-left)
 	return max(0, a.carry-spent), max(0, spent-a.carry-a.perDay)
 }
 
-// leftToday is how much of today's allowance is still available. It does not
-// drop until the carried surplus has been used up.
+// leftToday is how much of today's allowance is still available. Surplus is
+// spent first, so it does not drop until the carry is used up; a deficit
+// reduces it from the start of the day.
 func (a dailyAllowance) leftToday(left float64) float64 {
 	spent := max(0, a.beforeToday-left)
 	return max(0, a.perDay-max(0, spent-a.carry))
 }
 
+// paceFloor is the lowest end-of-day balance that still ends today on pace:
+// the opening balance minus today's allowance and the signed carry (a
+// deficit raises the floor). The meter marker sits here, so the fill
+// crossing it lines up with the pace verdict and the over-pace alerts
+// instead of the bare allowance endpoint.
+func (a dailyAllowance) paceFloor() float64 { return limit(a.beforeToday - a.perDay - a.carry) }
+
 // cycleIdeal is the remainder an even pace would leave at that moment,
 // measured from the start of the allocation window to its reset. It is used
-// to size the surplus carried into each day.
+// to size the signed carry into each day.
 func cycleIdeal(q quota, now time.Time) float64 {
 	if q.Length <= 0 || !q.Reset.After(now) {
 		return 100
@@ -84,7 +91,9 @@ func (q quota) planAt(previous pacePlan, now time.Time) (pacePlan, bool) {
 	} else if day > previous.Day {
 		boundary := q.Reset.Add(-q.Length).Add(time.Duration(day) * allocationDay)
 		// Prefer the sample immediately before rollover. When the app was away
-		// from the boundary, the first available reading is the opening estimate.
+		// from the boundary, the first available reading is the opening estimate;
+		// with signed carry that estimate only splits beforeToday/carry and
+		// cannot skew the verdict (see allowance()).
 		openingLeft := q.Left
 		if age := boundary.Sub(previous.LastSeen); age >= 0 && age <= 2*time.Minute {
 			openingLeft = previous.LastLeft
@@ -121,14 +130,16 @@ func (q quota) allowance(now time.Time) (dailyAllowance, bool) {
 	before := limit(plan.OpeningLeft)
 	days := int((q.Length + allocationDay - 1) / allocationDay)
 	perDay := 100 / float64(days)
-	after := limit(before - perDay)
-	// The surplus at the start of today is the allowance left over from earlier
-	// days. It is carried forward and spent before today's own allowance.
+	// Carry is signed against the even-pace ideal at today's boundary:
+	// surplus is spent before today's allowance, deficit is repaid out of
+	// it. Since spent−carry simplifies to ideal−left, the verdict, the
+	// left-today figure and the marker floor do not depend on how accurately
+	// OpeningLeft located today's start (e.g. the tray being away at the
+	// day rollover) — only on the live balance vs the even-pace line.
 	boundary := q.Reset.Add(-q.Length).Add(time.Duration(plan.Day) * allocationDay)
-	carry := max(0, before-cycleIdeal(q, boundary))
+	carry := before - cycleIdeal(q, boundary)
 	return dailyAllowance{
 		beforeToday: before,
-		afterToday:  after,
 		perDay:      perDay,
 		carry:       carry,
 	}, true
