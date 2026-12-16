@@ -311,6 +311,11 @@ func startRefresh() {
 	repaint()
 	hwnd := launch
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				logPanic("fetchUsage goroutine", r)
+			}
+		}()
 		inbox <- fetchUsage(allProviders)
 		// A private proc avoids touching the UI thread's proc cache.
 		user.NewProc("PostMessageW").Call(hwnd, doneMessage, 0, 0)
@@ -416,6 +421,7 @@ func contextMenu() {
 		_ = os.Remove(positionFile)
 		placeButton()
 	case 4:
+		exitLog("tray menu Quit selected")
 		u("DestroyWindow", launch)
 	case 10:
 		setTheme(themeLight)
@@ -646,6 +652,7 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 		}
 	case 0x02:
 		if hwnd == launch {
+			exitLog("WM_DESTROY on launcher -> PostQuitMessage")
 			u("PostQuitMessage", 0)
 		}
 	}
@@ -653,12 +660,19 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 }
 func run() {
 	runtime.LockOSThread()
+	defer func() {
+		if r := recover(); r != nil {
+			logPanic("run (UI thread)", r)
+		}
+	}()
 	mutex, _, err := kernel.NewProc("CreateMutexW").Call(0, 0, uintptr(unsafe.Pointer(wide("Local\\CodexUsageTrayGo"))))
 	if mutex == 0 {
+		exitLog("start: CreateMutexW failed")
 		return
 	}
 	defer k("CloseHandle", mutex)
 	if err == syscall.Errno(183) {
+		exitLog("start: second instance (mutex exists), signalling existing tray and exiting")
 		for i := 0; i < 15; i++ {
 			if h := u("FindWindowW", uintptr(unsafe.Pointer(wide(launcherClass))), 0); h != 0 {
 				u("PostMessageW", h, refreshMessage, 0, 0)
@@ -668,6 +682,7 @@ func run() {
 		}
 		return
 	}
+	exitLog("start pid=%d", os.Getpid())
 	positionFile = filepath.Join(os.Getenv("LOCALAPPDATA"), "AI Usage Tray", "position.txt")
 	loadTheme()
 	loadAlertSettings()
@@ -686,6 +701,7 @@ func run() {
 	for _, name := range []string{launcherClass, dashboardClass, previewClass, pillClass} {
 		c := windowClass{Proc: callback, Instance: instance, Cursor: u("LoadCursorW", 0, 32512), Name: wide(name)}
 		if u("RegisterClassW", uintptr(unsafe.Pointer(&c))) == 0 {
+			exitLog("start: RegisterClassW failed for %s", name)
 			return
 		}
 	}
@@ -698,6 +714,7 @@ func run() {
 	preview = makeWindow(previewClass, "AI Usage Preview", floating, hoverWidth, hoverHeight)
 	pill = makeWindow(pillClass, "DeepSeek Countdown", floating|0x80000|0x20, 187, pillHeight)
 	if launch == 0 || dashboard == 0 || preview == 0 || pill == 0 {
+		exitLog("start: CreateWindowExW failed launch=%d dashboard=%d preview=%d pill=%d", launch, dashboard, preview, pill)
 		return
 	}
 	defer func() {
@@ -714,10 +731,22 @@ func run() {
 	startRefresh()
 	u("SetTimer", launch, 1, 1000, 0)
 	var msg message
-	for int32(u("GetMessageW", uintptr(unsafe.Pointer(&msg)), 0, 0, 0)) > 0 {
-		u("TranslateMessage", uintptr(unsafe.Pointer(&msg)))
-		u("DispatchMessageW", uintptr(unsafe.Pointer(&msg)))
+	getMessage := user.NewProc("GetMessageW")
+	for {
+		ret, _, errno := getMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
+		if int32(ret) > 0 {
+			u("TranslateMessage", uintptr(unsafe.Pointer(&msg)))
+			u("DispatchMessageW", uintptr(unsafe.Pointer(&msg)))
+			continue
+		}
+		if int32(ret) == 0 {
+			exitLog("message loop: WM_QUIT received")
+		} else {
+			exitLog("message loop: GetMessageW failed errno=%v", errno)
+		}
+		break
 	}
+	exitLog("message loop ended, exiting")
 }
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--check-providers" {

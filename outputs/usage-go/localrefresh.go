@@ -34,6 +34,14 @@ func requestLocalRefresh() {
 	localRefreshMu.Unlock()
 
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				logPanic("localRefresh goroutine", r)
+				localRefreshMu.Lock()
+				localRefreshRunning = false
+				localRefreshMu.Unlock()
+			}
+		}()
 		start := time.Now()
 		var wg sync.WaitGroup
 		wg.Add(2)
