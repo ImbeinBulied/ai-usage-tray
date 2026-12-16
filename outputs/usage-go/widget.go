@@ -117,11 +117,18 @@ func (d painter) button(name string, x, y, ww, hh int, primary bool) {
 	d.fill(x+1, y+1, ww-2, hh-2, bg)
 	d.label(name, x+4, y, ww-8, hh, 11, 600, fg, 1)
 }
+
+// percentText renders a percentage at 2dp, trimming trailing zeros so whole
+// numbers (100%) stay compact in narrow columns. 2dp is safely within the
+// Antigravity API's float32 remaining_fraction precision (~6dp in percent).
+func percentText(v float64) string {
+	return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.2f", v), "0"), ".")
+}
 func percent(q quota, ok bool) string {
 	if !ok {
 		return "—"
 	}
-	return fmt.Sprintf("%.0f%%", q.Left)
+	return percentText(q.Left) + "%"
 }
 func statusDeep() string {
 	if alertPeriod != "" {
@@ -197,15 +204,15 @@ func pacePresentation(left float64, budget dailyAllowance) (string, color) {
 	carryover, excess := budget.variance(left)
 	switch {
 	case excess > 1e-9:
-		if excess < 0.1 {
-			return "<0.1% over pace", over
+		if excess < 0.01 {
+			return "<0.01% over pace", over
 		}
-		return fmt.Sprintf("%.1f%% over pace", excess), over
+		return fmt.Sprintf("%.2f%% over pace", excess), over
 	case carryover > 1e-9:
-		if carryover < 0.1 {
-			return "<0.1% under pace", under
+		if carryover < 0.01 {
+			return "<0.01% under pace", under
 		}
-		return fmt.Sprintf("%.1f%% under pace", carryover), under
+		return fmt.Sprintf("%.2f%% under pace", carryover), under
 	default:
 		return "On pace", onPaceColor()
 	}
@@ -217,15 +224,15 @@ func compactPacePresentation(left float64, budget dailyAllowance) (string, color
 	carryover, excess := budget.variance(left)
 	switch {
 	case excess > 1e-9:
-		if excess < 0.1 {
-			return "<0.1% over", over
+		if excess < 0.01 {
+			return "<0.01% over", over
 		}
-		return fmt.Sprintf("%.1f%% over", excess), over
+		return fmt.Sprintf("%.2f%% over", excess), over
 	case carryover > 1e-9:
-		if carryover < 0.1 {
-			return "<0.1% under", under
+		if carryover < 0.01 {
+			return "<0.01% under", under
 		}
-		return fmt.Sprintf("%.1f%% under", carryover), under
+		return fmt.Sprintf("%.2f%% under", carryover), under
 	default:
 		return "On pace", onPaceColor()
 	}
@@ -282,12 +289,12 @@ func paintPriorityMatrix(d painter, now time.Time) {
 		hasPace := false
 		if budget, yes := q.allowance(now); yes {
 			paceText, paceFg, paceBg = paceBadgeColors(q.Left, budget)
-			leftText = fmt.Sprintf("%.1f%%", budget.leftToday(q.Left))
+			leftText = percentText(budget.leftToday(q.Left)) + "%"
 			hasPace = true
 		}
 		number := "—"
 		if ok {
-			number = fmt.Sprintf("%.0f", q.Left)
+			number = percentText(q.Left)
 		}
 		d.text(number, x, 83, colW, 38, 30, 400, "Cambria", accent, 0)
 		if ok {
@@ -1215,7 +1222,7 @@ func paintHover(d painter, now time.Time) {
 			paceText, paceFg, paceBg := paceBadgeColors(q.Left, budget)
 			d.fill(x, 90, hColW-2, 18, paceBg)
 			d.label(paceText, x+4, 90, hColW-10, 18, 12, 700, paceFg, 0)
-			leftToday := fmt.Sprintf("%.1f%% today", budget.leftToday(q.Left))
+			leftToday := percentText(budget.leftToday(q.Left)) + "% today"
 			d.label(leftToday, x, 110, hColW, 16, 11, 400, dim, 0)
 		} else {
 			d.label("—", x, 90, hColW, 18, 12, 400, dim, 0)

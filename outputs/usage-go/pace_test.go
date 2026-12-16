@@ -94,8 +94,8 @@ func TestSyntheticOpeningBelowLiveBalanceKeepsCarriedSurplus(t *testing.T) {
 			t.Errorf("%s: expected left today %.4f, got %.4f", tc.name, tc.leftToday, got)
 		}
 		if tc.left == 90 {
-			if label, _ := pacePresentation(tc.left, budget); label != "4.3% under pace" {
-				t.Errorf("%s: expected 4.3%% under pace, got %q", tc.name, label)
+			if label, _ := pacePresentation(tc.left, budget); label != "4.29% under pace" {
+				t.Errorf("%s: expected 4.29%% under pace, got %q", tc.name, label)
 			}
 		}
 	}

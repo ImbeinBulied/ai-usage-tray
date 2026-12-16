@@ -104,10 +104,10 @@ func TestCarriedPaceAndAllowanceRenderInDashboardAndHover(t *testing.T) {
 				tickFound = true
 			}
 		}
-		if !text["7.3% under"] {
+		if !text["7.29% under"] {
 			t.Errorf("%s: carried surplus was not rendered as under pace (text: %v)", paint.name, text)
 		}
-		if !text["14.3%"] && !text["14.3% today"] {
+		if !text["14.29%"] && !text["14.29% today"] {
 			t.Errorf("%s: full daily allowance was not rendered (text: %v)", paint.name, text)
 		}
 		if !tickFound {
