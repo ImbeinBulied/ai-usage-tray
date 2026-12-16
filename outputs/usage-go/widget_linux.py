@@ -32,6 +32,11 @@ def action(name):
     print(name, flush=True)
 
 
+def quit_app(source):
+    print(f"AI Usage Tray widget: quit requested ({source})", file=sys.stderr, flush=True)
+    action("quit")
+
+
 @cache
 def color(value):
     return f"#{value & 255:02x}{value >> 8 & 255:02x}{value >> 16 & 255:02x}"
@@ -475,7 +480,7 @@ class Tray:
         root.attributes("-type", "utility")
         root.attributes("-topmost", True)
         root.resizable(False, False)
-        root.protocol("WM_DELETE_WINDOW", lambda: action("quit"))
+        root.protocol("WM_DELETE_WINDOW", lambda: quit_app("launcher window closed"))
         root.bind("<Escape>", lambda _event: self.full.hide() if self.full.visible() else None)
         root.bind("<F5>", lambda _event: action("refresh") if self.full.visible() else None)
         root.bind("<FocusOut>", lambda _event: root.after_idle(self.dismiss_unfocused))
@@ -611,7 +616,7 @@ class Tray:
             ("Provider health", lambda: action("show-health")),
             ("Refresh usage", lambda: action("refresh")),
             ("Reset position", self.reset_position),
-            ("Quit", lambda: action("quit")),
+            ("Quit", lambda: quit_app("launcher context menu")),
         ]
         win = tk.Toplevel(self.root)
         win.withdraw()

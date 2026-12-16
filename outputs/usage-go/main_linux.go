@@ -40,6 +40,7 @@ func main() {
 	defer lock.Close()
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		if err == syscall.EWOULDBLOCK {
+			log.Printf("another instance is already running; exiting")
 			return
 		}
 		log.Fatal(err)
@@ -237,6 +238,7 @@ func runTray() {
 		for {
 			select {
 			case <-quit.ClickedCh:
+				log.Printf("quitting: Quit selected in tray menu")
 				if widget != nil {
 					widget.input.Close()
 				}
@@ -260,6 +262,7 @@ func runTray() {
 				syncLivePoll()
 				widget.update("", time.Now())
 			case <-widgetDone:
+				log.Printf("desktop widget exited; tray continues without widget")
 				widget = nil
 				widgetActions, widgetDone = nil, nil
 				open.Disable()
@@ -329,6 +332,7 @@ func runTray() {
 					syncLivePoll()
 					widget.update("", time.Now())
 				case "quit":
+					log.Printf("quitting: quit requested by desktop widget")
 					widget.input.Close()
 					systray.Quit()
 					return
