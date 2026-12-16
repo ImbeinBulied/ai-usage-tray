@@ -683,6 +683,7 @@ func run() {
 		return
 	}
 	exitLog("start pid=%d", os.Getpid())
+	initCrashLog()
 	positionFile = filepath.Join(os.Getenv("LOCALAPPDATA"), "AI Usage Tray", "position.txt")
 	loadTheme()
 	loadAlertSettings()
