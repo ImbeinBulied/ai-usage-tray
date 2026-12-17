@@ -331,6 +331,16 @@ func t3SnapshotLabel() string {
 	return "T3 as of " + oldest.Local().Format("Jan 2 15:04")
 }
 
+// paintOSBadge marks the dashboard with the operating system this tray
+// instance is running on, so a glance at the header identifies the machine
+// behind the readings. The label is a build-time constant per platform.
+func paintOSBadge(d painter) {
+	const x, y, w, h = 132, 14, 48, 15
+	d.fill(x-1, y-1, w+2, h+2, rule)
+	d.fill(x, y, w, h, track)
+	d.label(osBadgeLabel, x, y, w, h, 8, 700, dimColor(), 1)
+}
+
 func paintDashboard(d painter, now time.Time, drawButtons bool) {
 	unlock := lockTokenSnapshots()
 	defer unlock()
@@ -349,6 +359,7 @@ func paintDashboard(d painter, now time.Time, drawButtons bool) {
 	d.fill(0, 0, width, height, rule)
 	d.fill(1, 1, width-2, height-2, paper)
 	d.text("Usage limits", 14, 9, 135, 25, 20, 700, "Cambria", ink, 0)
+	paintOSBadge(d)
 
 	d.label(statusDeep(), 152, 10, width-166, 24, 11, 600, deepSeekInk(), 2)
 	d.line(14, 40, width-28, 2, ink)

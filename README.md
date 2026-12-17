@@ -13,6 +13,8 @@ peak-period transitions in a floating widget and, on Linux, a system tray.
 
 ## Features
 
+- Shows a small Linux or Windows badge in the dashboard header, so readings
+  are tied to the operating system of the machine running the tray.
 - Shows quota windows for Codex, OpenCode Go, and Antigravity in one place.
 - Shows how much of each long-lived quota remains for today based on daily pace.
 - Highlights whether usage is on pace, ahead of pace, or behind pace.

@@ -168,3 +168,26 @@ func TestTokensPanelRendersProviderAndModelTotals(t *testing.T) {
 		t.Fatal("tokens panel still renders a Hide button")
 	}
 }
+
+func TestDashboardRendersOperatingSystemBadge(t *testing.T) {
+	if osBadgeLabel != "LINUX" {
+		t.Fatalf("Linux build OS badge = %q, want LINUX", osBadgeLabel)
+	}
+	originalHealth, originalTokens, originalTPS := dashboardHealth, dashboardTokens, dashboardTPS
+	t.Cleanup(func() {
+		dashboardHealth, dashboardTokens, dashboardTPS = originalHealth, originalTokens, originalTPS
+	})
+	dashboardHealth, dashboardTokens, dashboardTPS = false, false, false
+
+	var commands []drawCommand
+	paintDashboard(painter{&commands}, time.Now(), false)
+	for _, command := range commands {
+		if command.Kind == "text" && command.Text == osBadgeLabel {
+			if command.X < 130 || command.X+command.W > 185 {
+				t.Errorf("OS badge sits outside the header gap: %+v", command)
+			}
+			return
+		}
+	}
+	t.Fatalf("dashboard did not render the %q OS badge", osBadgeLabel)
+}
