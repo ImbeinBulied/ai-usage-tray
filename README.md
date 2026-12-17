@@ -7,9 +7,27 @@ AI Usage Tray brings Codex, OpenCode Go, and Antigravity limits into one compact
 dashboard. It shows the remaining quota, reset times, daily pace, and DeepSeek
 peak-period transitions in a floating widget and, on Linux, a system tray.
 
-![AI Usage Tray dashboard](work/go-live-expanded.png)
+## Dashboard views
+
+Usage — quota windows, daily pace, and reset times:
+
+![AI Usage Tray usage dashboard](work/go-live-expanded.png)
+
+Hover preview — the compact summary shown on launcher hover:
 
 ![AI Usage Tray compact preview](work/go-live-hover.png)
+
+Monthly tokens — token totals by provider and model:
+
+![AI Usage Tray monthly tokens](work/go-live-tokens.png)
+
+Model speed — live tokens per second by model:
+
+![AI Usage Tray model speed](work/go-live-tps.png)
+
+Provider health — data sources, attempts, and errors:
+
+![AI Usage Tray provider health](work/go-live-health.png)
 
 ## Features
 
