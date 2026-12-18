@@ -225,6 +225,8 @@ class Panel:
             if self.window.winfo_ismapped():
                 self.refresh.focus_force()
             self.tray.watch_outside_click()
+        else:
+            action("preview-open")
 
     def on_map(self, event):
         if event.widget is self.window and self.visible():
@@ -252,8 +254,8 @@ class Panel:
         self.window.withdraw()
         self.window.attributes("-alpha", 1.0)
         self.closing = False
-        if self.interactive and was_visible:
-            action("dashboard-close")
+        if was_visible:
+            action("dashboard-close" if self.interactive else "preview-close")
         self.tray.deepseek.position()
 
     def cancel_fade(self):

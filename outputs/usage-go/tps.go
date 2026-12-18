@@ -18,8 +18,10 @@ import (
 )
 
 const (
-	tpsRollingWindow = 20
-	tpsMinOutput     = 20
+	tpsRollingWindow        = 20
+	tpsMinOutput            = 20
+	liveTPSRefreshInterval  = time.Second
+	hoverTPSRefreshInterval = 4 * time.Second
 	// liveCacheWindow bounds the live cache-hit figure: only turns/steps from
 	// the trailing window count, so it tracks current sessions instead of
 	// being pinned by month-to-date totals.
@@ -104,6 +106,19 @@ func liveTPSUpdatedAt() time.Time {
 	liveMu.RLock()
 	defer liveMu.RUnlock()
 	return liveTPS.UpdatedAt
+}
+
+func liveSpeedPollInterval(dashboardVisible, healthVisible, hoverVisible bool) time.Duration {
+	if dashboardVisible {
+		if healthVisible {
+			return 0
+		}
+		return liveTPSRefreshInterval
+	}
+	if hoverVisible {
+		return hoverTPSRefreshInterval
+	}
+	return 0
 }
 
 // totalInputCacheTotals normalizes sources whose input count already
@@ -353,7 +368,7 @@ func scanCodexTPS(dir string, maxFiles int) ([]tpsSample, []liveCacheSample) {
 	}
 
 	// Session files are append-only and repeat scans (every refresh and
-	// every 4s while the dashboard is open) otherwise reparse all of them.
+	// every second while the dashboard is open) otherwise reparse all of them.
 	// Reuse samples for files whose size and modtime are unchanged.
 	var out []tpsSample
 	var cacheOut []liveCacheSample
@@ -402,7 +417,29 @@ func codexLineMayMatter(line []byte) bool {
 	return bytes.Contains(line, []byte("turn_context")) ||
 		bytes.Contains(line, []byte("task_started")) ||
 		bytes.Contains(line, []byte("token_count")) ||
-		bytes.Contains(line, []byte("call_output"))
+		bytes.Contains(line, []byte("function_call")) ||
+		bytes.Contains(line, []byte("custom_tool_call")) ||
+		bytes.Contains(line, []byte("local_shell_call")) ||
+		bytes.Contains(line, []byte("web_search_call")) ||
+		bytes.Contains(line, []byte("reasoning")) ||
+		bytes.Contains(line, []byte(`"role":"assistant"`)) ||
+		bytes.Contains(line, []byte(`"role": "assistant"`))
+}
+
+// codexGeneratedItem reports whether a response_item was produced by the
+// model. Codex can append tool outputs before the token_count for the
+// response that requested them, so output timestamps must not be used as
+// generation boundaries.
+func codexGeneratedItem(itemType, role string) bool {
+	if itemType == "message" {
+		return role == "assistant"
+	}
+	if itemType == "reasoning" {
+		return true
+	}
+	return strings.HasSuffix(itemType, "_call") &&
+		itemType != "function_call_output" &&
+		itemType != "custom_tool_call_output"
 }
 
 func scanCodexTPSFile(path string) ([]tpsSample, []liveCacheSample) {
@@ -417,7 +454,7 @@ func scanCodexTPSFile(path string) ([]tpsSample, []liveCacheSample) {
 	var out []tpsSample
 	var cacheOut []liveCacheSample
 	model := ""
-	var stepStart time.Time
+	var stepStart, stepEnd time.Time
 	var prevTotal *codexTokenUsage
 
 	for scanner.Scan() {
@@ -442,10 +479,11 @@ func scanCodexTPSFile(path string) ([]tpsSample, []liveCacheSample) {
 		case "response_item":
 			var item struct {
 				Type string `json:"type"`
+				Role string `json:"role"`
 			}
 			if json.Unmarshal(record.Payload, &item) == nil {
-				if item.Type == "custom_tool_call_output" || item.Type == "function_call_output" {
-					stepStart = ts
+				if codexGeneratedItem(item.Type, item.Role) {
+					stepEnd = ts
 				}
 			}
 		case "event_msg":
@@ -456,6 +494,7 @@ func scanCodexTPSFile(path string) ([]tpsSample, []liveCacheSample) {
 			switch event.Type {
 			case "task_started":
 				stepStart = ts
+				stepEnd = time.Time{}
 			case "token_count":
 				if event.Info == nil {
 					continue
@@ -480,6 +519,7 @@ func scanCodexTPSFile(path string) ([]tpsSample, []liveCacheSample) {
 				}
 				if model == "" || stepStart.IsZero() || event.Info.LastTokenUsage == nil {
 					stepStart = ts
+					stepEnd = time.Time{}
 					continue
 				}
 				lu := event.Info.LastTokenUsage
@@ -487,7 +527,11 @@ func scanCodexTPSFile(path string) ([]tpsSample, []liveCacheSample) {
 				if event.Info.LastUsageIncludesReasoning != nil && !*event.Info.LastUsageIncludesReasoning {
 					tokens += lu.ReasoningOutputTokens
 				}
-				dur := ts.Sub(stepStart).Seconds()
+				end := stepEnd
+				if end.IsZero() || end.Before(stepStart) {
+					end = ts
+				}
+				dur := end.Sub(stepStart).Seconds()
 				if tokens >= tpsMinOutput && dur >= 0.2 && dur <= 300 {
 					out = append(out, tpsSample{
 						Provider:  "codex",
@@ -495,11 +539,12 @@ func scanCodexTPSFile(path string) ([]tpsSample, []liveCacheSample) {
 						TPS:       float64(tokens) / dur,
 						TTFT:      -1,
 						OutTokens: tokens,
-						At:        ts,
+						At:        end,
 						Kind:      "step",
 					})
 				}
 				stepStart = ts
+				stepEnd = time.Time{}
 			}
 		}
 	}

@@ -534,6 +534,47 @@ func tokenProviderColor(provider string) color {
 	}
 }
 
+func tpsProviderName(provider string) string {
+	if strings.EqualFold(strings.TrimSpace(provider), "opencode") {
+		return "OpenCode Go"
+	}
+	return tokenProviderName(provider)
+}
+
+// providerIcon paints a compact source badge. The shapes distinguish the
+// providers even in grayscale: Codex uses a terminal prompt, OpenCode Go uses
+// code brackets, and Antigravity uses an upward arrow.
+func (d painter) providerIcon(provider string, x, y int) {
+	accent := tokenProviderColor(provider)
+	// 10x10 badge with clipped corners.
+	d.fill(x+2, y, 6, 10, accent)
+	d.fill(x, y+2, 10, 6, accent)
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "codex":
+		// Terminal prompt: >_
+		d.fill(x+2, y+2, 2, 2, paper)
+		d.fill(x+4, y+4, 2, 2, paper)
+		d.fill(x+2, y+6, 2, 2, paper)
+		d.fill(x+6, y+6, 3, 2, paper)
+	case "opencode":
+		// Code brackets: <>
+		d.fill(x+3, y+2, 1, 2, paper)
+		d.fill(x+2, y+4, 1, 2, paper)
+		d.fill(x+3, y+6, 1, 2, paper)
+		d.fill(x+6, y+2, 1, 2, paper)
+		d.fill(x+7, y+4, 1, 2, paper)
+		d.fill(x+6, y+6, 1, 2, paper)
+	case "antigravity":
+		// Upward arrow for Antigravity.
+		d.fill(x+4, y+1, 2, 2, paper)
+		d.fill(x+2, y+3, 2, 2, paper)
+		d.fill(x+6, y+3, 2, 2, paper)
+		d.fill(x+4, y+4, 2, 4, paper)
+	default:
+		d.fill(x+3, y+4, 4, 2, paper)
+	}
+}
+
 type rankedModelRow struct {
 	Provider string
 	Model    string
@@ -772,8 +813,8 @@ func paintTokensPanel(d painter, now time.Time, drawButtons bool) {
 			if p.Tokens == 0 {
 				nameC, valC = dim, dim
 			}
-			d.fill(px, y+4, 5, 5, accent)
-			d.label(tokenProviderName(p.Provider), px+9, y, pColW-32, 14, 10, 650, nameC, 0)
+			d.providerIcon(p.Provider, px, y+1)
+			d.label(tokenProviderName(p.Provider), px+14, y, 64, 14, 9, 650, nameC, 0)
 			d.label(share, px+pColW-26, y, 26, 14, 9, 400, dim, 2)
 			d.label(compactTokenCount(p.Tokens), px, y+16, pColW, 18, 13, 700, valC, 0)
 			d.fill(px, y+36, pColW, 4, track)
@@ -808,8 +849,8 @@ func paintTokensPanel(d painter, now time.Time, drawButtons bool) {
 				accent := tokenProviderColor(m.Provider)
 				d.line(14, y, width-28, 1, track)
 				midY := y + rowH/2
-				d.fill(14, midY-2, 4, 4, accent)
-				d.label(m.Model, 24, midY-8, 186, 16, 10, 400, ink, 0)
+				d.providerIcon(m.Provider, 14, midY-5)
+				d.label(modelDisplayName(m.Model), 29, midY-8, 181, 16, 10, 400, ink, 0)
 				const mbX, mbW, mbH = 216, 68, 4
 				d.fill(mbX, midY-2, mbW, mbH, track)
 				if maxModel > 0 && m.Tokens > 0 {
@@ -850,7 +891,7 @@ func tokenPanelRows() []tokenPanelRow {
 		for _, model := range provider.Models {
 			rows = append(rows, tokenPanelRow{
 				Provider: provider.Provider,
-				Name:     model.Model,
+				Name:     modelDisplayName(model.Model),
 				Tokens:   model.Tokens,
 			})
 		}
@@ -890,7 +931,7 @@ func paintTPSPanel(d painter, now time.Time, drawButtons bool) {
 	d.text("Model speed", 14, 9, 200, 25, 20, 700, "Cambria", ink, 0)
 	subtitle := "Live tok/s · rolling 20 turns · OpenCode / Codex / T3"
 	if liveTPS.Available && !liveTPS.UpdatedAt.IsZero() {
-		subtitle = "Live tok/s · 4s auto · scan " + liveTPS.UpdatedAt.Local().Format("15:04:05")
+		subtitle = fmt.Sprintf("Live tok/s · %s auto · scan %s", liveTPSRefreshInterval, liveTPS.UpdatedAt.Local().Format("15:04:05"))
 	}
 	d.label(subtitle, 14, 33, width-28, 14, 9, 400, dim, 0)
 	d.line(14, 50, width-28, 2, ink)
@@ -911,7 +952,8 @@ func paintTPSPanel(d painter, now time.Time, drawButtons bool) {
 		activeColor := tokenProviderColor(active.Provider)
 		d.label("LAST ACTIVE", 14, 58, 114, 12, 8, 700, dim, 0)
 		d.text(formatTPSRow(active.LastTPS)+" t/s", 14, 72, 114, 28, 21, 400, "Cambria", activeColor, 0)
-		d.label(active.Model, 14, 104, 114, 13, 9, 400, dim, 0)
+		d.providerIcon(active.Provider, 14, 105)
+		d.label(modelDisplayName(active.Model), 27, 104, 101, 13, 8, 400, dim, 0)
 
 		d.label("MEDIAN", 140, 58, 100, 12, 8, 700, dim, 0)
 		d.text(formatTPSRow(active.MedianTPS)+" t/s", 140, 72, 100, 28, 21, 400, "Cambria", ink, 0)
@@ -921,7 +963,8 @@ func paintTPSPanel(d painter, now time.Time, drawButtons bool) {
 		if liveTPS.Fastest != nil {
 			fast := liveTPS.Fastest
 			d.text(formatTPSValue(fast.LastTPS)+" t/s", 252, 72, 104, 28, 21, 400, "Cambria", tokenProviderColor(fast.Provider), 0)
-			d.label(fast.Model, 252, 104, 104, 13, 9, 400, dim, 0)
+			d.providerIcon(fast.Provider, 252, 105)
+			d.label(modelDisplayName(fast.Model), 264, 104, 96, 13, 8, 400, dim, 0)
 		} else {
 			d.text("—", 252, 72, 104, 28, 21, 400, "Cambria", dim, 0)
 		}
@@ -954,8 +997,8 @@ func paintTPSPanel(d painter, now time.Time, drawButtons bool) {
 			} else {
 				nameC, valC = dim, dim
 			}
-			d.fill(px, y+4, 5, 5, accent)
-			d.label(tokenProviderName(p.Provider), px+9, y, pColW-10, 14, 10, 650, nameC, 0)
+			d.providerIcon(p.Provider, px, y+2)
+			d.label(tpsProviderName(p.Provider), px+14, y, pColW-16, 14, 9, 650, nameC, 0)
 			d.label(valStr, px, y+16, pColW, 18, 13, 700, valC, 0)
 			d.fill(px, y+36, pColW, 4, track)
 			if maxProvTPS > 0 && p.MedianTPS > 0 {
@@ -990,13 +1033,13 @@ func paintTPSPanel(d painter, now time.Time, drawButtons bool) {
 			m := liveTPS.Models[i]
 			accent := tokenProviderColor(m.Provider)
 			d.line(14, y, width-28, 1, track)
-			d.fill(14, y+9, 4, 4, accent)
-			d.label(m.Model, 24, y+4, 182, 15, 10, 500, ink, 0)
-			meta := fmt.Sprintf("%s · %d samples", m.Kind, m.Samples)
+			d.providerIcon(m.Provider, 14, y+5)
+			d.label(modelDisplayName(m.Model), 29, y+4, 177, 15, 10, 500, ink, 0)
+			meta := fmt.Sprintf("%s · %s · %d samples", tpsProviderName(m.Provider), m.Kind, m.Samples)
 			if m.MedianTTFT >= 0 {
-				meta = fmt.Sprintf("%s · %.1fs TTFT", m.Kind, m.MedianTTFT)
+				meta = fmt.Sprintf("%s · %.1fs TTFT", tpsProviderName(m.Provider), m.MedianTTFT)
 			}
-			d.label(meta, 24, y+19, 182, 13, 8, 400, dim, 0)
+			d.label(meta, 29, y+19, 177, 13, 8, 400, dim, 0)
 
 			const mbX, mbW, mbH = 212, 56, 4
 			midY := y + rowH/2
@@ -1079,14 +1122,18 @@ func paintUsagePulse(d painter) {
 	d.line(248, topY+9, 1, bandH-18, track)
 
 	// Left side: Live speed (active model + TPS) paired with Cache hit %.
-	d.label("LIVE SPEED", 14, topY+7, 92, 12, 8, 700, dim, 0)
+	d.label("LIVE SPEED", 14, topY+7, 60, 12, 8, 700, dim, 0)
+	if liveTPS.Available && len(liveTPS.Models) > 0 {
+		active := liveTPS.Models[0]
+		d.label(tpsProviderName(active.Provider), 76, topY+7, 72, 12, 8, 700, tokenProviderColor(active.Provider), 0)
+	}
 	if t, live, ok := cacheHitForDisplay(); ok {
-		d.label(formatCachePct(t, live)+" cache", 148, topY+7, 92, 12, 9, 600, providerColor(1), 2)
+		d.label(formatCachePct(t, live)+" cache", 154, topY+7, 86, 12, 9, 600, providerColor(1), 2)
 	}
 	if liveTPS.Available && len(liveTPS.Models) > 0 {
 		active := liveTPS.Models[0]
-		d.fill(14, topY+29, 5, 5, tokenProviderColor(active.Provider))
-		d.label(active.Model, 24, topY+23, 152, 16, 10, 400, muted, 0)
+		d.providerIcon(active.Provider, 14, topY+28)
+		d.label(modelDisplayName(active.Model), 28, topY+23, 148, 16, 10, 400, muted, 0)
 		d.label(formatTPSRow(active.LastTPS)+" t/s", 178, topY+22, 62, 18, 11, 700, ink, 2)
 	} else {
 		d.label("No recent turns", 14, topY+23, 226, 16, 10, 400, dim, 0)
@@ -1284,14 +1331,18 @@ func paintHover(d painter, now time.Time) {
 	d.fill(1, pulseY+1, hoverWidth-2, pulseH-1, heroBandColor())
 	d.line(258, pulseY+8, 1, pulseH-16, track)
 
-	d.label("LIVE SPEED", 12, pulseY+7, 100, 16, 11, 700, dim, 0)
+	d.label("LIVE SPEED", 12, pulseY+7, 66, 16, 10, 700, dim, 0)
+	if liveTPS.Available && len(liveTPS.Models) > 0 {
+		active := liveTPS.Models[0]
+		d.label(tpsProviderName(active.Provider), 80, pulseY+7, 70, 16, 9, 650, tokenProviderColor(active.Provider), 0)
+	}
 	if t, live, ok := cacheHitForDisplay(); ok {
-		d.label(formatCachePct(t, live)+" cache", 130, pulseY+7, 120, 16, 11, 600, providerColor(1), 2)
+		d.label(formatCachePct(t, live)+" cache", 158, pulseY+7, 92, 16, 9, 600, providerColor(1), 2)
 	}
 	if liveTPS.Available && len(liveTPS.Models) > 0 {
 		active := liveTPS.Models[0]
-		d.fill(12, pulseY+34, 4, 4, tokenProviderColor(active.Provider))
-		d.label(active.Model, 20, pulseY+26, 148, 20, 12, 400, muted, 0)
+		d.providerIcon(active.Provider, 12, pulseY+28)
+		d.label(modelDisplayName(active.Model), 27, pulseY+26, 145, 20, 12, 400, muted, 0)
 		d.label(formatTPSRow(active.LastTPS)+" t/s", 172, pulseY+26, 78, 20, 13, 700, ink, 2)
 	} else {
 		d.label("No recent turns", 12, pulseY+26, 238, 20, 12, 400, dim, 0)

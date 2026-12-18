@@ -226,10 +226,11 @@ func runTray() {
 		startRefresh(true)
 
 		dashboardOpen := false
+		previewOpen := false
 		var livePoll <-chan time.Time
 		syncLivePoll := func() {
-			if dashboardOpen && !dashboardHealth {
-				livePoll = time.After(4 * time.Second)
+			if interval := liveSpeedPollInterval(dashboardOpen, dashboardHealth, previewOpen); interval > 0 {
+				livePoll = time.After(interval)
 			} else {
 				livePoll = nil
 			}
@@ -274,6 +275,13 @@ func runTray() {
 				case "refresh":
 					requestLocalRefresh()
 					startRefresh(true)
+				case "preview-open":
+					previewOpen = true
+					requestLiveSpeedRefresh()
+					syncLivePoll()
+				case "preview-close":
+					previewOpen = false
+					syncLivePoll()
 				case "dashboard-open":
 					dashboardOpen = true
 					if !dashboardHealth {
@@ -373,11 +381,9 @@ func runTray() {
 			case <-localRefreshDoneCh:
 				widget.update("", time.Now())
 			case <-livePoll:
-				if dashboardOpen && !dashboardHealth {
-					now := time.Now()
-					requestLocalRefresh()
-					widget.update("", now)
-					livePoll = time.After(4 * time.Second)
+				if interval := liveSpeedPollInterval(dashboardOpen, dashboardHealth, previewOpen); interval > 0 {
+					requestLiveSpeedRefresh()
+					livePoll = time.After(interval)
 				} else {
 					livePoll = nil
 				}

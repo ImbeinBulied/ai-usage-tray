@@ -90,7 +90,7 @@ func startDesktopWidget() (*desktopWidget, error) {
 		out.Close()
 		return nil, err
 	}
-	w := &desktopWidget{input: in, enc: json.NewEncoder(in), actions: make(chan string, 1), done: make(chan struct{})}
+	w := &desktopWidget{input: in, enc: json.NewEncoder(in), actions: make(chan string, 16), done: make(chan struct{})}
 	go func() {
 		scanner := bufio.NewScanner(out)
 		for scanner.Scan() {

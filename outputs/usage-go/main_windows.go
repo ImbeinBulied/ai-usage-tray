@@ -182,6 +182,7 @@ func showDashboard() {
 	}
 	anchor(dashboard, width, height)
 	dashboardOpen = true
+	requestLiveSpeedRefresh()
 	u("ShowWindow", dashboard, 5)
 	u("SetForegroundWindow", dashboard)
 	redrawn(dashboard)
@@ -196,6 +197,7 @@ func showHover() {
 	}
 	anchor(preview, hoverWidth, hoverHeight)
 	hoverOpen = true
+	requestLiveSpeedRefresh()
 	u("ShowWindow", preview, 4)
 	redrawn(preview)
 	u("SetTimer", launch, 2, 90, 0)
@@ -575,9 +577,8 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 					repaint()
 				}
 				updatePill(now)
-				if dashboardOpen && !dashboardHealth && now.Sub(liveTPSUpdatedAt()) >= 4*time.Second {
-					requestLocalRefresh()
-					redrawn(dashboard)
+				if interval := liveSpeedPollInterval(dashboardOpen, dashboardHealth, hoverOpen); interval > 0 && now.Sub(liveTPSUpdatedAt()) >= interval {
+					requestLiveSpeedRefresh()
 				}
 				if !now.Before(nextRefresh) {
 					startRefresh()

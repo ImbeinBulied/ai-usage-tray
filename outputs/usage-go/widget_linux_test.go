@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -132,7 +134,7 @@ func TestTokensPanelRendersProviderAndModelTotals(t *testing.T) {
 		ReadAt:    time.Time{},
 		Providers: []tokenProviderUsage{
 			{Provider: "codex", Tokens: 1_650_000_000, Models: []tokenModelUsage{{Model: "gpt-6.2-sol", Tokens: 1_650_000_000}}},
-			{Provider: "opencode"},
+			{Provider: "opencode", Tokens: 10_000_000, Models: []tokenModelUsage{{Model: "deepseek-v4.1-flash", Tokens: 10_000_000}}},
 			{Provider: "antigravity", Tokens: 376_000_000, Models: []tokenModelUsage{{Model: "gemini-4-neon", Tokens: 376_000_000}}},
 		},
 	}
@@ -149,13 +151,15 @@ func TestTokensPanelRendersProviderAndModelTotals(t *testing.T) {
 		"Monthly tokens",
 		"Dec 2026 · local T3 usage cache",
 		"Codex",
-		"gpt-6.2-sol",
+		"GPT-6.2 Sol",
 		"1.65B",
 		"OpenCode",
+		"DeepSeek V4.1 Flash",
+		"10.00M",
 		"Antigravity",
-		"gemini-4-neon",
+		"Gemini 4 Neon",
 		"376.00M",
-		"2 models",
+		"3 models",
 		"Usage",
 		"Health",
 		"Refresh",
@@ -166,6 +170,131 @@ func TestTokensPanelRendersProviderAndModelTotals(t *testing.T) {
 	}
 	if text["Hide"] {
 		t.Fatal("tokens panel still renders a Hide button")
+	}
+}
+
+func TestTPSPanelRendersReadableModelsAndProviderSources(t *testing.T) {
+	originalTPS, originalHealth, originalTokens, originalTokensView := liveTPS, dashboardHealth, dashboardTokens, dashboardTPS
+	t.Cleanup(func() {
+		liveTPS = originalTPS
+		dashboardHealth, dashboardTokens, dashboardTPS = originalHealth, originalTokens, originalTokensView
+	})
+
+	now := time.Date(2026, 12, 17, 15, 5, 0, 0, time.UTC)
+	dashboardHealth, dashboardTokens, dashboardTPS = false, false, true
+	models := []modelSpeed{
+		{Provider: "codex", Model: "opencode-go-responses/subq-savant-1.4-free", LastTPS: 91.9, MedianTPS: 88.0, Samples: 4, LastAt: now, Kind: "step"},
+		{Provider: "opencode", Model: "opencode-go/deepseek-v4.1-flash", LastTPS: 103.5, MedianTPS: 103.5, MedianTTFT: 1.4, Samples: 20, LastAt: now.Add(-time.Second), Kind: "decode"},
+		{Provider: "antigravity", Model: "gemini-4-neon-medium", LastTPS: 80.0, MedianTPS: 80.0, Samples: 3, LastAt: now.Add(-2 * time.Second), Kind: "turn"},
+	}
+	liveTPS = liveSpeedSummary{
+		Available: true,
+		UpdatedAt: now,
+		Models:    models,
+		Providers: []providerSpeed{
+			{Provider: "codex", MedianTPS: 88, Models: 1},
+			{Provider: "opencode", MedianTPS: 103.5, Models: 1},
+			{Provider: "antigravity", MedianTPS: 80, Models: 1},
+		},
+		Fastest: &models[1],
+	}
+
+	var commands []drawCommand
+	paintDashboard(painter{&commands}, now, false)
+	text := map[string]bool{}
+	for _, command := range commands {
+		if command.Kind == "text" {
+			text[command.Text] = true
+		}
+	}
+	for _, want := range []string{
+		"SubQ Savant 1.4 Free",
+		"DeepSeek V4.1 Flash",
+		"Gemini 4 Neon Medium",
+		"Codex",
+		"OpenCode Go",
+		"Antigravity",
+	} {
+		if !text[want] {
+			t.Errorf("model speed panel did not render %q in %#v", want, text)
+		}
+	}
+	foundCadence := false
+	for rendered := range text {
+		if strings.HasPrefix(rendered, "Live tok/s · 1s auto") {
+			foundCadence = true
+			break
+		}
+	}
+	if !foundCadence {
+		t.Error("model speed panel did not show the 1s auto refresh cadence")
+	}
+	for _, raw := range []string{
+		"opencode-go-responses/subq-savant-1.4-free",
+		"opencode-go/deepseek-v4.1-flash",
+		"gemini-4-neon-medium",
+	} {
+		if text[raw] {
+			t.Errorf("model speed panel exposed raw model ID %q", raw)
+		}
+	}
+
+	var hover []drawCommand
+	paintHover(painter{&hover}, now)
+	hoverText := map[string]bool{}
+	for _, command := range hover {
+		if command.Kind == "text" {
+			hoverText[command.Text] = true
+		}
+	}
+	if !hoverText["SubQ Savant 1.4 Free"] || !hoverText["Codex"] {
+		t.Errorf("hover live-speed row did not show friendly model and provider: %#v", hoverText)
+	}
+
+	// The default Usage view has its own compact live-speed strip.
+	dashboardTPS = false
+	var usage []drawCommand
+	paintDashboard(painter{&usage}, now, false)
+	usageText := map[string]bool{}
+	for _, command := range usage {
+		if command.Kind == "text" {
+			usageText[command.Text] = true
+		}
+	}
+	if !usageText["SubQ Savant 1.4 Free"] || !usageText["Codex"] {
+		t.Errorf("usage live-speed strip did not show friendly model and provider: %#v", usageText)
+	}
+	for _, raw := range []string{
+		"opencode-go-responses/subq-savant-1.4-free",
+		"opencode-go/deepseek-v4.1-flash",
+	} {
+		if usageText[raw] {
+			t.Errorf("usage live-speed strip exposed raw model ID %q", raw)
+		}
+	}
+}
+
+func TestProviderIconsAreDistinctAndInBounds(t *testing.T) {
+	signatures := map[string]string{}
+	for _, provider := range []string{"codex", "opencode", "antigravity"} {
+		var commands []drawCommand
+		painter{&commands}.providerIcon(provider, 20, 30)
+		if len(commands) < 6 {
+			t.Fatalf("%s icon emitted only %d fills", provider, len(commands))
+		}
+		signature := ""
+		for _, c := range commands {
+			if c.Kind != "fill" || c.X < 20 || c.Y < 30 || c.X+c.W > 30 || c.Y+c.H > 40 {
+				t.Fatalf("%s icon command out of bounds or wrong kind: %+v", provider, c)
+			}
+			signature += fmt.Sprintf("%d,%d,%d,%d,%d;", c.X-20, c.Y-30, c.W, c.H, c.Color)
+		}
+		signatures[provider] = signature
+	}
+	if signatures["codex"] == signatures["opencode"] ||
+		signatures["codex"] == signatures["antigravity"] ||
+		signatures["opencode"] == signatures["antigravity"] {
+		t.Fatal("provider icons should have distinct shapes")
 	}
 }
 

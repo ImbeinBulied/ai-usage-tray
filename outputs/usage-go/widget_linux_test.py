@@ -3,7 +3,7 @@ import time
 import tkinter as tk
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import widget_linux as widget
 
@@ -34,6 +34,20 @@ class HoverTest(unittest.TestCase):
         self.assertFalse(self.tray.compact.visible())
         self.pump(0.15)
         self.assertEqual(self.tray.compact.window.state(), "withdrawn")
+
+    def test_preview_and_dashboard_emit_visibility_actions(self):
+        self.tray.compact.hide(animate=False)
+        self.pump()
+        with patch.object(widget, "action") as mock_action:
+            self.tray.show_preview()
+            self.pump()
+            self.tray.show_full()
+            self.pump()
+            self.assertEqual(mock_action.call_args_list, [
+                call("preview-open"),
+                call("preview-close"),
+                call("dashboard-open"),
+            ])
 
     def test_popup_enter_cancels_dismissal_until_pointer_leaves(self):
         self.tray.canvas.event_generate("<Leave>")

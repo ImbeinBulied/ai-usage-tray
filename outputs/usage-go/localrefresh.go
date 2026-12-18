@@ -14,6 +14,12 @@ import (
 
 var localRefreshMu sync.Mutex
 var localRefreshRunning bool
+var localRefreshFullPending bool
+var localRefreshLivePending bool
+
+// Indirections keep the refresh scheduling and scan selection testable.
+var localRefreshLoadMonthly = loadMonthlyTokens
+var localRefreshLoadTPS = loadLiveTPS
 
 // localRefreshDoneCh is signalled (non-blocking) when a refresh finishes.
 // Linux consumes it in its event loop; Windows replaces onLocalRefreshDone
@@ -25,34 +31,54 @@ var localRefreshDoneCh = make(chan struct{}, 1)
 var onLocalRefreshDone func()
 
 func requestLocalRefresh() {
+	requestLocalRefreshMode(true)
+}
+
+// requestLiveSpeedRefresh refreshes only live model speed and live cache
+// data. It leaves monthly tokens, provider quotas, and health checks on their
+// existing schedules.
+func requestLiveSpeedRefresh() {
+	requestLocalRefreshMode(false)
+}
+
+func requestLocalRefreshMode(full bool) {
 	localRefreshMu.Lock()
-	if localRefreshRunning {
-		localRefreshMu.Unlock()
-		return // a scan is already in flight and will publish fresh data
+	if full {
+		localRefreshFullPending = true
+	} else {
+		localRefreshLivePending = true
 	}
-	localRefreshRunning = true
+	if !localRefreshRunning {
+		localRefreshRunning = true
+		go localRefreshLoop()
+	}
 	localRefreshMu.Unlock()
+}
 
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				logPanic("localRefresh goroutine", r)
-				localRefreshMu.Lock()
-				localRefreshRunning = false
-				localRefreshMu.Unlock()
-			}
-		}()
-		start := time.Now()
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() { defer wg.Done(); loadMonthlyTokens(time.Now()) }()
-		go func() { defer wg.Done(); loadLiveTPS(time.Now()) }()
-		wg.Wait()
-		perfLog("local refresh (tokens+tps parallel) %s", time.Since(start).Round(time.Millisecond))
-
+func localRefreshLoop() {
+	for {
 		localRefreshMu.Lock()
-		localRefreshRunning = false
+		full := localRefreshFullPending
+		if full {
+			localRefreshFullPending = false
+			localRefreshLivePending = false
+		} else if localRefreshLivePending {
+			localRefreshLivePending = false
+		} else {
+			localRefreshRunning = false
+			localRefreshMu.Unlock()
+			return
+		}
 		localRefreshMu.Unlock()
+
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					logPanic("localRefresh goroutine", r)
+				}
+			}()
+			runLocalRefreshWork(full)
+		}()
 
 		if cb := onLocalRefreshDone; cb != nil {
 			cb()
@@ -62,5 +88,20 @@ func requestLocalRefresh() {
 			default:
 			}
 		}
-	}()
+	}
+}
+
+func runLocalRefreshWork(full bool) {
+	start := time.Now()
+	if !full {
+		localRefreshLoadTPS(time.Now())
+		perfLog("live speed refresh %s", time.Since(start).Round(time.Millisecond))
+		return
+	}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); localRefreshLoadMonthly(time.Now()) }()
+	go func() { defer wg.Done(); localRefreshLoadTPS(time.Now()) }()
+	wg.Wait()
+	perfLog("local refresh (tokens+tps parallel) %s", time.Since(start).Round(time.Millisecond))
 }
