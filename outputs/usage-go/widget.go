@@ -1152,6 +1152,22 @@ func paintUsagePulse(d painter) {
 	}
 }
 
+func secondaryAntigravityRowName(key string) string {
+	rest := strings.TrimPrefix(key, "Antigravity/")
+	acct, sub, ok := strings.Cut(rest, "/")
+	if !ok {
+		return "Antigravity · " + rest
+	}
+	switch {
+	case sub == "Gemini/Weekly":
+		return "Antigravity (" + acct + ") · Weekly"
+	case strings.HasPrefix(sub, "Gemini/"):
+		return "Antigravity (" + acct + ") · " + strings.TrimPrefix(sub, "Gemini/")
+	default:
+		return "Antigravity (" + acct + ") · " + strings.ReplaceAll(sub, "/", " ")
+	}
+}
+
 func paintOthers(d painter, now time.Time) {
 	type otherRow struct {
 		name  string
@@ -1159,9 +1175,14 @@ func paintOthers(d painter, now time.Time) {
 		reset time.Time
 	}
 	var rows []otherRow
+	seenKeys := make(map[string]bool, len(columns)+8)
+	for _, c := range columns {
+		seenKeys[c.Key] = true
+	}
 	for _, grp := range otherGroups {
 		for _, period := range grp.Periods {
 			key := grp.Prefix + period
+			seenKeys[key] = true
 			name := strings.ReplaceAll(period, "/", " · ")
 			switch {
 			case strings.HasPrefix(period, "Gemini/"):
@@ -1171,6 +1192,16 @@ func paintOthers(d painter, now time.Time) {
 			}
 			rows = append(rows, otherRow{name: name, key: key, reset: data[key].Reset})
 		}
+	}
+	var extraKeys []string
+	for key := range data {
+		if strings.HasPrefix(key, "Antigravity/") && !seenKeys[key] {
+			extraKeys = append(extraKeys, key)
+		}
+	}
+	sort.Strings(extraKeys)
+	for _, key := range extraKeys {
+		rows = append(rows, otherRow{name: secondaryAntigravityRowName(key), key: key, reset: data[key].Reset})
 	}
 	sort.SliceStable(rows, func(i, j int) bool {
 		ri, rj := rows[i].reset, rows[j].reset
@@ -1204,6 +1235,20 @@ func paintOthers(d painter, now time.Time) {
 	todayRowH, laterRowH := 31, 27
 	if len(rows) > 6 {
 		todayRowH, laterRowH = 27, 24
+	}
+	if len(rows) > 7 {
+		headerH := 0
+		if len(soon) > 0 {
+			headerH += 17
+		}
+		if len(later) > 0 {
+			if len(soon) > 0 {
+				headerH += 12
+			}
+			headerH += 17
+		}
+		fitH := max(18, (484-y-headerH)/len(rows))
+		todayRowH, laterRowH = min(27, fitH), min(24, fitH)
 	}
 	drawRows := func(label string, bucket []otherRow, clockTime bool) {
 		if len(bucket) == 0 {

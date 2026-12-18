@@ -52,7 +52,14 @@ func readT3Usage(home, provider string) (t3UsageSnapshot, error) {
 }
 
 func antigravityT3Cache(home string) (quotas, error) {
-	snapshot, err := readT3Usage(home, "antigravity")
+	return antigravityT3CacheFor(home, "antigravity")
+}
+
+func antigravityT3CacheFor(home, provider string) (quotas, error) {
+	if provider == "" {
+		return nil, errors.New("Antigravity limits unavailable")
+	}
+	snapshot, err := readT3Usage(home, provider)
 	if err != nil {
 		return nil, err
 	}

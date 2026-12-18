@@ -320,3 +320,35 @@ func TestDashboardRendersOperatingSystemBadge(t *testing.T) {
 	}
 	t.Fatalf("dashboard did not render the %q OS badge", osBadgeLabel)
 }
+
+func TestDashboardRendersSecondaryAntigravityAccountInOthers(t *testing.T) {
+	origData, origPlans := data, plans
+	origHealth, origTokens, origTPS := dashboardHealth, dashboardTokens, dashboardTPS
+	t.Cleanup(func() {
+		data, plans = origData, origPlans
+		dashboardHealth, dashboardTokens, dashboardTPS = origHealth, origTokens, origTPS
+	})
+
+	now := time.Date(2026, 12, 18, 21, 0, 0, 0, time.UTC)
+	dashboardHealth, dashboardTokens, dashboardTPS = false, false, false
+	plans = map[string]pacePlan{}
+	data = quotas{
+		"Antigravity/Gemini/Weekly":     {Left: 19.51, Reset: now.Add(30 * time.Hour), Length: week},
+		"Antigravity/Gemini/5h":         {Left: 95.27, Reset: now.Add(3 * time.Hour), Length: 5 * time.Hour},
+		"Antigravity/sam/Gemini/Weekly": {Left: 56.45, Reset: now.Add(6 * allocationDay), Length: week},
+	}
+
+	var commands []drawCommand
+	paintDashboard(painter{&commands}, now, false)
+	text := map[string]bool{}
+	for _, command := range commands {
+		if command.Kind == "text" {
+			text[command.Text] = true
+		}
+	}
+	for _, want := range []string{"19.51", "Antigravity (sam) · Weekly", "56.45%"} {
+		if !text[want] {
+			t.Errorf("dashboard did not render %q in %#v", want, text)
+		}
+	}
+}

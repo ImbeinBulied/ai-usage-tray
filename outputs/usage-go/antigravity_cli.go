@@ -2,27 +2,160 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
 
-func latestAntigravityToken(root, name string) string {
-	entries, _ := os.ReadDir(root)
-	var latest string
-	var modified time.Time
-	for _, entry := range entries {
-		path := filepath.Join(root, entry.Name(), "antigravity-acp", name)
-		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.ModTime().After(modified) {
-			latest, modified = path, info.ModTime()
-		}
+type antigravityAccount struct {
+	instanceID  string
+	displayName string
+	email       string
+	tokenPath   string
+	legacyPath  string
+	cacheName   string
+}
+
+func antigravityInstanceHash(instanceID string) string {
+	sum := sha256.Sum256([]byte(instanceID))
+	return fmt.Sprintf("%x", sum)
+}
+
+func antigravityTokenEmail(path string) string {
+	if path == "" {
+		return ""
 	}
-	return latest
+	var stored struct {
+		Email string `json:"id_token_email"`
+	}
+	if readJSON(path, &stored) == nil {
+		return strings.TrimSpace(stored.Email)
+	}
+	return ""
+}
+
+func antigravityCacheEmail(home, cacheName string) string {
+	if home == "" || cacheName == "" {
+		return ""
+	}
+	var cache struct {
+		Auth struct {
+			Status string `json:"status"`
+			Email  string `json:"email"`
+		} `json:"auth"`
+	}
+	if readJSON(filepath.Join(home, ".t3", "caches", cacheName+".json"), &cache) == nil && cache.Auth.Status == "authenticated" {
+		return strings.TrimSpace(cache.Auth.Email)
+	}
+	return ""
+}
+
+func regularFile(path string) string {
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+		return path
+	}
+	return ""
+}
+
+func discoverAntigravityAccounts(home string) []antigravityAccount {
+	root := filepath.Join(home, ".t3", "userdata", "providers", "antigravity")
+	var settings struct {
+		ProviderInstances map[string]struct {
+			Driver      string `json:"driver"`
+			DisplayName string `json:"displayName"`
+			Enabled     *bool  `json:"enabled"`
+		} `json:"providerInstances"`
+	}
+	_ = readJSON(filepath.Join(home, ".t3", "userdata", "settings.json"), &settings)
+
+	claimedHashes := map[string]bool{}
+	disabledHashes := map[string]bool{}
+	claimedCaches := map[string]bool{}
+	var accounts []antigravityAccount
+
+	instanceIDs := make([]string, 0, len(settings.ProviderInstances))
+	for id := range settings.ProviderInstances {
+		instanceIDs = append(instanceIDs, id)
+	}
+	sort.Strings(instanceIDs)
+
+	for _, id := range instanceIDs {
+		cfg := settings.ProviderInstances[id]
+		if cfg.Driver != "antigravity" && !(cfg.Driver == "" && id == "antigravity") {
+			continue
+		}
+		hash := antigravityInstanceHash(id)
+		if cfg.Enabled != nil && !*cfg.Enabled {
+			disabledHashes[hash] = true
+			continue
+		}
+		acpDir := filepath.Join(root, hash, "antigravity-acp")
+		tokenPath := regularFile(filepath.Join(acpDir, "antigravity-oauth-token"))
+		legacyPath := regularFile(filepath.Join(acpDir, "acp_token.json"))
+		email := antigravityTokenEmail(tokenPath)
+		if email == "" {
+			email = antigravityCacheEmail(home, id)
+		}
+		hasCache := antigravityCacheEmail(home, id) != "" || regularFile(filepath.Join(home, ".t3", "caches", id+".json")) != ""
+		if tokenPath == "" && legacyPath == "" && !hasCache {
+			continue
+		}
+		claimedHashes[hash] = true
+		claimedCaches[id] = true
+		accounts = append(accounts, antigravityAccount{
+			instanceID:  id,
+			displayName: strings.TrimSpace(cfg.DisplayName),
+			email:       email,
+			tokenPath:   tokenPath,
+			legacyPath:  legacyPath,
+			cacheName:   id,
+		})
+	}
+
+	entries, _ := os.ReadDir(root)
+	for _, entry := range entries {
+		if !entry.IsDir() || claimedHashes[entry.Name()] || disabledHashes[entry.Name()] {
+			continue
+		}
+		acpDir := filepath.Join(root, entry.Name(), "antigravity-acp")
+		tokenPath := regularFile(filepath.Join(acpDir, "antigravity-oauth-token"))
+		legacyPath := regularFile(filepath.Join(acpDir, "acp_token.json"))
+		if tokenPath == "" && legacyPath == "" {
+			continue
+		}
+		cacheName := ""
+		if !claimedCaches["antigravity"] {
+			cacheName = "antigravity"
+			claimedCaches["antigravity"] = true
+		}
+		email := antigravityTokenEmail(tokenPath)
+		if email == "" {
+			email = antigravityCacheEmail(home, cacheName)
+		}
+		accounts = append(accounts, antigravityAccount{
+			instanceID: entry.Name(),
+			email:      email,
+			tokenPath:  tokenPath,
+			legacyPath: legacyPath,
+			cacheName:  cacheName,
+		})
+	}
+
+	sort.SliceStable(accounts, func(i, j int) bool {
+		if (accounts[i].instanceID == "antigravity") != (accounts[j].instanceID == "antigravity") {
+			return accounts[i].instanceID == "antigravity"
+		}
+		return accounts[i].instanceID < accounts[j].instanceID
+	})
+	return accounts
 }
 
 // antigravitySavedAccessToken returns the access token stored in T3's

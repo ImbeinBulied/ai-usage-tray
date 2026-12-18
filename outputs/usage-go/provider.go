@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -430,25 +431,68 @@ func openCodeWindow(kind string, reset time.Time) (string, time.Duration) {
 	}
 }
 
+type antigravityAccountResult struct {
+	account antigravityAccount
+	quotas  quotas
+	err     error
+}
+
 func antigravity() (quotas, error) {
-	result, err := antigravityLive()
-	return t3Fallback(result, err, antigravityT3Cache)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	accounts := discoverAntigravityAccounts(home)
+	if len(accounts) == 0 {
+		// No T3 sign-in on this system: fall back to the user's own agy
+		// login, then to T3's cache if present.
+		result, directErr := antigravityCLIDirect()
+		return t3Fallback(result, directErr, antigravityT3Cache)
+	}
+	results := make([]antigravityAccountResult, len(accounts))
+	var wg sync.WaitGroup
+	for i, acc := range accounts {
+		wg.Add(1)
+		go func(idx int, account antigravityAccount) {
+			defer wg.Done()
+			q, err := fetchAntigravityAccount(home, account)
+			results[idx] = antigravityAccountResult{account: account, quotas: q, err: err}
+		}(i, acc)
+	}
+	wg.Wait()
+	return mergeAntigravityAccounts(results)
+}
+
+func fetchAntigravityAccount(home string, account antigravityAccount) (quotas, error) {
+	q, err := antigravityLiveAccount(account)
+	if err == nil {
+		return q, nil
+	}
+	if account.cacheName != "" {
+		if cached, cacheErr := antigravityT3CacheFor(home, account.cacheName); cacheErr == nil {
+			return cached, nil
+		}
+	}
+	return nil, err
+}
+
+type cachedOAuthToken struct {
+	accessToken string
+	expiresAt   time.Time
 }
 
 var antigravityOAuthCache struct {
-	mu           sync.Mutex
-	refreshToken string
-	accessToken  string
-	expiresAt    time.Time
+	mu     sync.Mutex
+	tokens map[string]cachedOAuthToken
 }
 
 func antigravityAccessToken(auth map[string]string) (string, error) {
 	refreshToken := auth["refresh_token"]
 	antigravityOAuthCache.mu.Lock()
-	if antigravityOAuthCache.refreshToken == refreshToken &&
-		antigravityOAuthCache.accessToken != "" &&
-		time.Now().Add(time.Minute).Before(antigravityOAuthCache.expiresAt) {
-		tok := antigravityOAuthCache.accessToken
+	if entry, ok := antigravityOAuthCache.tokens[refreshToken]; ok &&
+		entry.accessToken != "" &&
+		time.Now().Add(time.Minute).Before(entry.expiresAt) {
+		tok := entry.accessToken
 		antigravityOAuthCache.mu.Unlock()
 		return tok, nil
 	}
@@ -473,22 +517,20 @@ func antigravityAccessToken(auth map[string]string) (string, error) {
 		ttl = 55 * time.Minute
 	}
 	antigravityOAuthCache.mu.Lock()
-	antigravityOAuthCache.refreshToken = refreshToken
-	antigravityOAuthCache.accessToken = token.AccessToken
-	antigravityOAuthCache.expiresAt = time.Now().Add(ttl)
+	if antigravityOAuthCache.tokens == nil {
+		antigravityOAuthCache.tokens = map[string]cachedOAuthToken{}
+	}
+	antigravityOAuthCache.tokens[refreshToken] = cachedOAuthToken{
+		accessToken: token.AccessToken,
+		expiresAt:   time.Now().Add(ttl),
+	}
 	antigravityOAuthCache.mu.Unlock()
 	return token.AccessToken, nil
 }
 
-func antigravityLive() (quotas, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, err
-	}
-	root := filepath.Join(home, ".t3", "userdata", "providers", "antigravity")
+func antigravityLiveAccount(account antigravityAccount) (quotas, error) {
 	var cliErr error
-	tokenPath := latestAntigravityToken(root, "antigravity-oauth-token")
-	if path := tokenPath; path != "" {
+	if path := account.tokenPath; path != "" {
 		// Fast path: while the saved access token is valid, the direct
 		// quota API answers in about a second and the agy CLI is skipped.
 		// Any failure (expired token, endpoint change) falls through to
@@ -504,15 +546,8 @@ func antigravityLive() (quotas, error) {
 		}
 		cliErr = err
 	}
-	legacy := latestAntigravityToken(root, "acp_token.json")
+	legacy := account.legacyPath
 	if legacy == "" {
-		if tokenPath == "" {
-			// No T3 sign-in on this system: fall back to the user's own
-			// agy login.
-			if q, err := antigravityCLIDirect(); err == nil {
-				return q, nil
-			}
-		}
 		if cliErr != nil {
 			return nil, cliErr
 		}
@@ -534,6 +569,143 @@ func antigravityLive() (quotas, error) {
 		return nil, err
 	}
 	return fetchAntigravityQuotas(accessToken, auth["project_id"])
+}
+
+func antigravityTierScore(q quotas) int {
+	score := 0
+	for key := range q {
+		if strings.HasPrefix(key, "Antigravity/Claude & GPT/") {
+			score |= 4
+		} else if key == "Antigravity/Gemini/5h" {
+			score |= 2
+		}
+	}
+	return score
+}
+
+func antigravityIsSnapshot(q quotas) bool {
+	for _, item := range q {
+		if !item.CheckedAt.IsZero() {
+			return true
+		}
+	}
+	return false
+}
+
+func antigravityPreferredPrimary(a, b antigravityAccountResult) bool {
+	if sa, sb := antigravityTierScore(a.quotas), antigravityTierScore(b.quotas); sa != sb {
+		return sa > sb
+	}
+	if da, db := a.account.instanceID == "antigravity", b.account.instanceID == "antigravity"; da != db {
+		return da
+	}
+	if sna, snb := antigravityIsSnapshot(a.quotas), antigravityIsSnapshot(b.quotas); sna != snb {
+		return !sna
+	}
+	if a.account.instanceID != b.account.instanceID {
+		return a.account.instanceID < b.account.instanceID
+	}
+	return a.account.email < b.account.email
+}
+
+func antigravityBaseLabel(account antigravityAccount, localCounts map[string]int) string {
+	if name := strings.TrimSpace(account.displayName); name != "" && !strings.EqualFold(name, "Antigravity") {
+		if len(name) > len("Antigravity") && strings.EqualFold(name[:len("Antigravity")], "Antigravity") {
+			rest := strings.TrimLeft(name[len("Antigravity"):], "_-: ")
+			if rest != "" {
+				name = rest
+			}
+		}
+		return strings.ReplaceAll(name, "/", "-")
+	}
+	if email := strings.TrimSpace(account.email); email != "" {
+		local, _, ok := strings.Cut(email, "@")
+		if ok && local != "" && localCounts[strings.ToLower(local)] <= 1 {
+			return strings.ReplaceAll(local, "/", "-")
+		}
+		return strings.ReplaceAll(email, "/", "-")
+	}
+	id := account.instanceID
+	if len(id) > 12 {
+		id = id[:8]
+	}
+	if id == "" {
+		id = "alt"
+	}
+	return strings.ReplaceAll(id, "/", "-")
+}
+
+func antigravityAccountLabels(accounts []antigravityAccount) []string {
+	localCounts := map[string]int{}
+	for _, acc := range accounts {
+		if local, _, ok := strings.Cut(strings.TrimSpace(acc.email), "@"); ok && local != "" {
+			localCounts[strings.ToLower(local)]++
+		}
+	}
+	labels := make([]string, len(accounts))
+	seen := map[string]int{}
+	for i, acc := range accounts {
+		base := antigravityBaseLabel(acc, localCounts)
+		seen[base]++
+		if seen[base] > 1 {
+			base = fmt.Sprintf("%s #%d", base, seen[base])
+		}
+		labels[i] = base
+	}
+	return labels
+}
+
+func mergeAntigravityAccounts(results []antigravityAccountResult) (quotas, error) {
+	var okResults []antigravityAccountResult
+	var firstErr error
+	for _, r := range results {
+		if r.err == nil && len(r.quotas) > 0 {
+			okResults = append(okResults, r)
+		} else if firstErr == nil && r.err != nil {
+			firstErr = r.err
+		}
+	}
+	if len(okResults) == 0 {
+		if firstErr != nil {
+			return nil, firstErr
+		}
+		return nil, errors.New("Antigravity limits unavailable")
+	}
+	primaryIdx := 0
+	for i := 1; i < len(okResults); i++ {
+		if antigravityPreferredPrimary(okResults[i], okResults[primaryIdx]) {
+			primaryIdx = i
+		}
+	}
+	out := make(quotas)
+	for key, q := range okResults[primaryIdx].quotas {
+		out[key] = q
+	}
+	var secondaries []antigravityAccountResult
+	for i, r := range okResults {
+		if i != primaryIdx {
+			secondaries = append(secondaries, r)
+		}
+	}
+	if len(secondaries) == 0 {
+		return out, nil
+	}
+	sort.SliceStable(secondaries, func(i, j int) bool {
+		return secondaries[i].account.instanceID < secondaries[j].account.instanceID
+	})
+	secAccounts := make([]antigravityAccount, len(secondaries))
+	for i, r := range secondaries {
+		secAccounts[i] = r.account
+	}
+	labels := antigravityAccountLabels(secAccounts)
+	for i, r := range secondaries {
+		label := labels[i]
+		for key, q := range r.quotas {
+			rest := strings.TrimPrefix(key, "Antigravity/")
+			out["Antigravity/"+label+"/"+rest] = q
+		}
+	}
+	return out, nil
 }
 
 func fetchAntigravityQuotas(accessToken, projectID string) (quotas, error) {

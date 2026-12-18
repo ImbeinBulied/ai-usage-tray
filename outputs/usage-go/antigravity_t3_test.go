@@ -61,3 +61,137 @@ func TestAntigravityT3Cache(t *testing.T) {
 		t.Fatalf("regressed snapshot should hide pace and preserve the newer plan: %+v", plans[key])
 	}
 }
+
+func TestAntigravityMultiAccountSeparatesProAndFreeAccounts(t *testing.T) {
+	home := t.TempDir()
+	rejectLiveCredentials(t, home)
+	t.Setenv("ANTIGRAVITY_USAGE_BIN", filepath.Join(home, "missing-agy"))
+
+	userdata := filepath.Join(home, ".t3", "userdata")
+	caches := filepath.Join(home, ".t3", "caches")
+	if err := os.MkdirAll(userdata, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(caches, 0700); err != nil {
+		t.Fatal(err)
+	}
+	settings := `{
+		"providerInstances": {
+			"antigravity": {"driver": "antigravity", "enabled": true},
+			"antigravity_2": {"driver": "antigravity", "displayName": "Antigravity_sam", "enabled": true},
+			"antigravity_disabled": {"driver": "antigravity", "displayName": "Disabled", "enabled": false}
+		}
+	}`
+	if err := os.WriteFile(filepath.Join(userdata, "settings.json"), []byte(settings), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	proCache := `{
+		"auth":{"status":"authenticated","email":"pro@example.com"},
+		"usageLimits":{"checkedAt":"2026-12-18T15:24:56Z","windows":[
+			{"label":"Gemini Models · 5-hour","usedPercent":4,"resetsAt":"2026-12-18T19:22:39Z","windowDurationMins":300},
+			{"label":"Gemini Models · Weekly","usedPercent":80.5,"resetsAt":"2026-12-20T04:21:29Z","windowDurationMins":10080},
+			{"label":"Claude and GPT models · 5-hour","usedPercent":0,"windowDurationMins":300},
+			{"label":"Claude and GPT models · Weekly","usedPercent":24,"resetsAt":"2026-12-21T11:03:56Z","windowDurationMins":10080}
+		]}
+	}`
+	freeCache := `{
+		"auth":{"status":"authenticated","email":"free@example.com"},
+		"usageLimits":{"checkedAt":"2026-12-18T15:26:57Z","windows":[
+			{"label":"Gemini Models · Weekly","usedPercent":20,"resetsAt":"2026-12-25T15:16:40Z","windowDurationMins":10080}
+		]}
+	}`
+	disabledCache := `{
+		"auth":{"status":"authenticated","email":"disabled@example.com"},
+		"usageLimits":{"checkedAt":"2026-12-18T15:26:57Z","windows":[
+			{"label":"Gemini Models · Weekly","usedPercent":10,"resetsAt":"2026-12-25T15:16:40Z","windowDurationMins":10080}
+		]}
+	}`
+	if err := os.WriteFile(filepath.Join(caches, "antigravity.json"), []byte(proCache), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(caches, "antigravity_2.json"), []byte(freeCache), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(caches, "antigravity_disabled.json"), []byte(disabledCache), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Make the free account's token file newer than the Pro account's; Pro must
+	// still keep the primary Antigravity/* keys and the free account must get
+	// its own separate key.
+	proDir := filepath.Join(userdata, "providers", "antigravity", antigravityInstanceHash("antigravity"), "antigravity-acp")
+	freeDir := filepath.Join(userdata, "providers", "antigravity", antigravityInstanceHash("antigravity_2"), "antigravity-acp")
+	disabledDir := filepath.Join(userdata, "providers", "antigravity", antigravityInstanceHash("antigravity_disabled"), "antigravity-acp")
+	for _, dir := range []string{proDir, freeDir, disabledDir} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	proTok := filepath.Join(proDir, "antigravity-oauth-token")
+	freeTok := filepath.Join(freeDir, "antigravity-oauth-token")
+	disabledTok := filepath.Join(disabledDir, "antigravity-oauth-token")
+	if err := os.WriteFile(proTok, []byte(`{"id_token_email":"pro@example.com"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(freeTok, []byte(`{"id_token_email":"free@example.com"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(disabledTok, []byte(`{"id_token_email":"disabled@example.com"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	older := time.Now().Add(-time.Hour)
+	_ = os.Chtimes(proTok, older, older)
+
+	result, err := antigravity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := result["Antigravity/Gemini/Weekly"]; got.Left != 19.5 {
+		t.Fatalf("primary Gemini Weekly = %+v, want Left=19.5 (Pro)", got)
+	}
+	if got := result["Antigravity/Gemini/5h"]; got.Left != 96 {
+		t.Fatalf("primary Gemini 5h = %+v, want Left=96 (Pro)", got)
+	}
+	if got := result["Antigravity/Claude & GPT/Weekly"]; got.Left != 76 {
+		t.Fatalf("primary Claude & GPT Weekly = %+v, want Left=76 (Pro)", got)
+	}
+	if got := result["Antigravity/sam/Gemini/Weekly"]; got.Left != 80 {
+		t.Fatalf("secondary free account = %+v, want Left=80 under Antigravity/sam/Gemini/Weekly", got)
+	}
+	if len(result) != 5 {
+		t.Fatalf("expected 5 windows (4 Pro + 1 Free, disabled excluded), got %d: %+v", len(result), result)
+	}
+}
+
+func TestMergeAntigravityAccountsPrefersProAndDisambiguatesLabels(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	merged, err := mergeAntigravityAccounts([]antigravityAccountResult{
+		{
+			account: antigravityAccount{instanceID: "antigravity_2", email: "alex@first.com"},
+			quotas:  quotas{"Antigravity/Gemini/Weekly": {Left: 80, Length: week}},
+		},
+		{
+			account: antigravityAccount{instanceID: "antigravity_3", email: "alex@second.com"},
+			quotas:  quotas{"Antigravity/Gemini/Weekly": {Left: 60, Length: week}},
+		},
+		{
+			account: antigravityAccount{instanceID: "antigravity_pro", displayName: "Work", email: "work@example.com"},
+			quotas: quotas{
+				"Antigravity/Gemini/Weekly":       {Left: 20, Length: week, CheckedAt: now},
+				"Antigravity/Gemini/5h":           {Left: 95, Length: 5 * time.Hour, CheckedAt: now},
+				"Antigravity/Claude & GPT/Weekly": {Left: 75, Length: week, CheckedAt: now},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if merged["Antigravity/Gemini/Weekly"].Left != 20 {
+		t.Fatalf("expected Pro account (even on snapshot) to win primary slot, got %+v", merged)
+	}
+	if merged["Antigravity/alex@first.com/Gemini/Weekly"].Left != 80 ||
+		merged["Antigravity/alex@second.com/Gemini/Weekly"].Left != 60 {
+		t.Fatalf("expected colliding email local parts to fall back to full email, got %+v", merged)
+	}
+}

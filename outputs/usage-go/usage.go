@@ -118,27 +118,43 @@ func saveUsageCache(current quotas) {
 	}
 }
 
-func incomingSnapshotTime(updates quotas, prefix string) time.Time {
-	for key, q := range updates {
-		if strings.HasPrefix(key, prefix) && !q.CheckedAt.IsZero() {
-			return q.CheckedAt
+func quotaScope(prefix, key string) string {
+	if prefix == "Antigravity/" {
+		rest := strings.TrimPrefix(key, prefix)
+		if strings.Count(rest, "/") >= 2 {
+			acct, _, _ := strings.Cut(rest, "/")
+			return prefix + acct + "/"
 		}
+		return prefix + "PRIMARY"
 	}
-	return time.Time{}
+	return prefix
 }
 
-func hasFresherData(data quotas, prefix string, snapshotTime, now time.Time) bool {
+func scopeSnapshotTime(updates quotas, prefix, scope string) (time.Time, bool) {
+	var snap time.Time
+	for key, q := range updates {
+		if !strings.HasPrefix(key, prefix) || quotaScope(prefix, key) != scope {
+			continue
+		}
+		if q.CheckedAt.IsZero() {
+			return time.Time{}, false
+		}
+		if snap.IsZero() || q.CheckedAt.Before(snap) {
+			snap = q.CheckedAt
+		}
+	}
+	return snap, !snap.IsZero()
+}
+
+func hasFresherScopeData(data quotas, prefix, scope string, snapshotTime, now time.Time) bool {
 	for key, q := range data {
-		if !strings.HasPrefix(key, prefix) {
+		if !strings.HasPrefix(key, prefix) || quotaScope(prefix, key) != scope {
 			continue
 		}
 		if !q.Reset.IsZero() && !q.Reset.After(now) {
 			continue
 		}
-		if q.CheckedAt.IsZero() {
-			return true
-		}
-		if q.CheckedAt.After(snapshotTime) {
+		if q.CheckedAt.IsZero() || q.CheckedAt.After(snapshotTime) {
 			return true
 		}
 	}
@@ -156,17 +172,32 @@ func applyUsage(data quotas, result refreshResult, now time.Time) {
 			continue
 		}
 		prefix := provider.name + "/"
-		if snapshotTime := incomingSnapshotTime(filtered, prefix); !snapshotTime.IsZero() && hasFresherData(data, prefix, snapshotTime, now) {
-			for key := range filtered {
-				if strings.HasPrefix(key, prefix) {
-					delete(filtered, key)
-				}
+		scopes := map[string]bool{}
+		for key := range filtered {
+			if strings.HasPrefix(key, prefix) {
+				scopes[quotaScope(prefix, key)] = true
 			}
+		}
+		skippedScopes := map[string]bool{}
+		accepted := false
+		for scope := range scopes {
+			if snapshotTime, snapshotOnly := scopeSnapshotTime(filtered, prefix, scope); snapshotOnly && hasFresherScopeData(data, prefix, scope, snapshotTime, now) {
+				skippedScopes[scope] = true
+				for key := range filtered {
+					if strings.HasPrefix(key, prefix) && quotaScope(prefix, key) == scope {
+						delete(filtered, key)
+					}
+				}
+				continue
+			}
+			accepted = true
+		}
+		if !accepted {
 			continue
 		}
 		anySuccess = true
 		for key := range data {
-			if strings.HasPrefix(key, prefix) {
+			if strings.HasPrefix(key, prefix) && !skippedScopes[quotaScope(prefix, key)] {
 				delete(data, key)
 			}
 		}

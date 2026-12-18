@@ -127,3 +127,37 @@ func TestApplyUsageKeepsNewerLiveDataOverOlderT3Snapshot(t *testing.T) {
 		t.Fatalf("expected T3 snapshot on empty state, got %+v", got)
 	}
 }
+
+func TestApplyUsageIsolatesSnapshotFreshnessPerAntigravityAccount(t *testing.T) {
+	origPos := positionFile
+	origPlans := plans
+	t.Cleanup(func() {
+		positionFile = origPos
+		plans = origPlans
+	})
+
+	positionFile = filepath.Join(t.TempDir(), "position.txt")
+	plans = map[string]pacePlan{}
+
+	now := time.Date(2026, 12, 18, 21, 0, 0, 0, time.UTC)
+	reset := now.Add(48 * time.Hour)
+	data := quotas{
+		"Antigravity/Gemini/Weekly":     {Left: 25, Reset: reset, Length: week},
+		"Antigravity/sam/Gemini/Weekly": {Left: 56, Reset: reset.Add(week), Length: week},
+	}
+
+	applyUsage(data, refreshResult{
+		Data: quotas{
+			"Antigravity/Gemini/Weekly":     {Left: 19.5, Reset: reset, Length: week},
+			"Antigravity/sam/Gemini/Weekly": {Left: 80, Reset: reset.Add(week), Length: week, CheckedAt: now.Add(-2 * time.Hour)},
+		},
+		Success: [len(providers)]bool{false, false, true},
+	}, now)
+
+	if got := data["Antigravity/Gemini/Weekly"]; got.Left != 19.5 {
+		t.Fatalf("expected live primary account to update, got %+v", got)
+	}
+	if got := data["Antigravity/sam/Gemini/Weekly"]; got.Left != 56 || !got.CheckedAt.IsZero() {
+		t.Fatalf("expected older secondary snapshot not to overwrite live secondary reading, got %+v", got)
+	}
+}

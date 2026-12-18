@@ -78,12 +78,25 @@ func markProviderChecks(selected refreshSelection, now time.Time) {
 
 func providerSource(source quotas, name string) string {
 	prefix := name + "/"
+	hasLive, hasSnapshot := false, false
 	for key, q := range source {
-		if strings.HasPrefix(key, prefix) && !q.CheckedAt.IsZero() {
-			return "T3 snapshot"
+		if !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		if q.CheckedAt.IsZero() {
+			hasLive = true
+		} else {
+			hasSnapshot = true
 		}
 	}
-	return "Live"
+	switch {
+	case hasLive && hasSnapshot:
+		return "Live + T3"
+	case hasSnapshot:
+		return "T3 snapshot"
+	default:
+		return "Live"
+	}
 }
 
 func recordProviderResult(selected refreshSelection, result refreshResult, now time.Time) {
