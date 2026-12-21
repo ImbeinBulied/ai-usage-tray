@@ -181,6 +181,8 @@ class Panel:
             self.tps = self.button("TPS", 156, 44, lambda: action("tps"), False)
             self.health = self.button("Health", 204, 54, lambda: action("health"), False)
             self.refresh = self.button("Refresh", 262, 94, lambda: action("refresh"), True)
+            self.month_prev = self.button("<", 286, 24, lambda: action("month-prev"), False, 8)
+            self.month_next = self.button(">", 316, 24, lambda: action("month-next"), False, 8)
             self.window.bind("<Escape>", lambda _event: self.hide())
             self.window.bind("<F5>", lambda _event: action("refresh"))
             self.window.bind("<Map>", self.on_map)
@@ -190,14 +192,15 @@ class Panel:
             self.canvas.bind("<Leave>", lambda _event: tray.defer_preview_exit())
             self.canvas.bind("<ButtonPress>", lambda _event: self.hide())
 
-    def button(self, text, x, width, command, primary):
+    def button(self, text, x, width, command, primary, y=541):
         button = tk.Button(self.window, text=text, command=command, relief="flat", borderwidth=0,
                            highlightthickness=1, highlightbackground=RULE, highlightcolor="#9ec7f3",
                            bg=INK if primary else PAPER, fg=PAPER if primary else INK,
                            activebackground="#9ec7f3", activeforeground=PAPER,
                            disabledforeground=RULE, font=self.tray.font("", 11, 650), padx=0, pady=0)
         px = self.tray.px
-        button.place(x=px(x), y=px(541), width=px(width), height=px(20))
+        button.place(x=px(x), y=px(y), width=px(width), height=px(20))
+        button.slot = (x, y, width)
         return button
 
     def visible(self):
@@ -750,6 +753,16 @@ class Tray:
             self.full.health.configure(text="Usage" if frame.get("HealthView") else "Health")
             self.full.refresh.configure(state="disabled" if frame["Refreshing"] else "normal",
                                         text="Refreshing…" if frame["Refreshing"] else "Refresh")
+            if frame.get("TokensView"):
+                for button in (self.full.month_prev, self.full.month_next):
+                    x, y, w = button.slot
+                    button.place(x=self.px(x), y=self.px(y),
+                                 width=self.px(w), height=self.px(22))
+                self.full.month_prev.configure(state="normal")
+                self.full.month_next.configure(state="disabled" if frame.get("MonthOffset", 0) >= 0 else "normal")
+            else:
+                self.full.month_prev.place_forget()
+                self.full.month_next.place_forget()
             for panel in (self.full, self.compact):
                 if panel.visible():
                     panel.render()

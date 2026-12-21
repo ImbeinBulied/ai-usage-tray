@@ -189,6 +189,29 @@ class HoverTest(unittest.TestCase):
         })
         self.assertEqual(self.tray.full.health.cget("text"), "Health")
 
+    def test_month_buttons_emit_actions_and_track_offset(self):
+        self.tray.motion = 0
+        self.tray.show_full()
+        self.pump()
+        frame = {
+            "Full": [], "Compact": [], "Remaining": 50,
+            "Period": "Off-peak", "Warning": "", "Refreshing": False,
+            "TokensView": True, "MonthOffset": -1,
+        }
+        self.tray.update_frame(frame)
+        with patch.object(widget, "action") as mock_action:
+            self.tray.full.month_prev.invoke()
+            self.tray.full.month_next.invoke()
+            self.assertEqual([c.args[0] for c in mock_action.call_args_list],
+                             ["month-prev", "month-next"])
+        self.assertEqual(self.tray.full.month_next.cget("state"), "normal")
+        frame["MonthOffset"] = 0
+        self.tray.update_frame(frame)
+        self.assertEqual(self.tray.full.month_next.cget("state"), "disabled")
+        frame["TokensView"] = False
+        self.tray.update_frame(frame)
+        self.assertEqual(self.tray.full.month_prev.winfo_manager(), "")
+
     def test_tokens_button_emits_action_and_tracks_active_view(self):
         self.tray.motion = 0
         self.tray.show_full()

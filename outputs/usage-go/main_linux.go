@@ -323,6 +323,16 @@ func runTray() {
 					requestLocalRefresh()
 					syncLivePoll()
 					widget.update("", time.Now())
+				case "month-prev":
+					if shiftTokenMonth(-1) {
+						requestLocalRefresh()
+						widget.update("", time.Now())
+					}
+				case "month-next":
+					if shiftTokenMonth(1) {
+						requestLocalRefresh()
+						widget.update("", time.Now())
+					}
 				case "tps":
 					dashboardTPS = !dashboardTPS
 					if dashboardTPS {

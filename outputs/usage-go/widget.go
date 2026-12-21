@@ -643,6 +643,10 @@ func paintTokensPanel(d painter, now time.Time, drawButtons bool) {
 	}
 	d.label(subtitle, 14, 33, width-28, 14, 9, 400, dim, 0)
 	d.line(14, 50, width-28, 2, ink)
+	if drawButtons {
+		d.button("<", width-84, 8, 24, 22, false)
+		d.button(">", width-54, 8, 24, 22, false)
+	}
 
 	if !monthlyTokens.Available {
 		d.fill(1, 52, width-2, 75, heroBandColor())

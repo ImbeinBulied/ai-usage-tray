@@ -142,8 +142,9 @@ func (w *desktopWidget) update(view string, now time.Time) {
 		HealthView      bool
 		TokensView      bool
 		TPSView         bool
+		MonthOffset     int
 		DeepSeek        *deepSeekTransition
 	}{
-		w.full, w.compact, data["Codex/Weekly"].Left, period, alertPeriod, refreshing, dashboardHealth, dashboardTokens, dashboardTPS, upcomingDeepSeekTransition(now),
+		w.full, w.compact, data["Codex/Weekly"].Left, period, alertPeriod, refreshing, dashboardHealth, dashboardTokens, dashboardTPS, int(tokenMonthOffset.Load()), upcomingDeepSeekTransition(now),
 	})
 }

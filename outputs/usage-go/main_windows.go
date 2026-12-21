@@ -551,6 +551,16 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 			case inRect(x, y, rect{262, actionY, 356, actionY + 20}):
 				requestLocalRefresh()
 				startRefresh()
+			case inRect(x, y, rect{width - 84, 8, width - 60, 30}):
+				if dashboardTokens && shiftTokenMonth(-1) {
+					requestLocalRefresh()
+					redrawn(dashboard)
+				}
+			case inRect(x, y, rect{width - 54, 8, width - 30, 30}):
+				if dashboardTokens && shiftTokenMonth(1) {
+					requestLocalRefresh()
+					redrawn(dashboard)
+				}
 			}
 		}
 	case 0x0215:

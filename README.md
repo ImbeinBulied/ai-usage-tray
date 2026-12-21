@@ -212,17 +212,19 @@ Select **Tokens** in the dashboard to see the current calendar month's token
 totals for each provider. Each provider section lists its models in descending
 token order.
 
-Token totals use T3's local `usage-summary-cache-v1.json` as the baseline for
-Codex, OpenCode, and Antigravity, and also scan local provider records
-directly — Codex session logs (`~/.codex/sessions` or `$CODEX_HOME/sessions`),
-OpenCode's local DB, T3's Antigravity turn records, and standalone `agy` CLI
-conversation databases — for any activity newer than the cache, on startup,
-on every refresh, when the Tokens view is opened, and periodically while the
-dashboard stays open. Refreshing the Tokens page therefore updates all three
-providers without opening T3's Tokens page first (the T3 cache still needs
-to exist once as the baseline, unless local records alone cover the month).
+Token totals always cover the whole month so far, from the first day to the
+current day (and the whole month for earlier months). T3's local
+`usage-summary-cache-v1.json` is used as the baseline for Codex, OpenCode, and
+Antigravity; when that cache holds only a rolling window (for example, the
+last 7 days), the earlier days are backfilled from local provider records.
+The same local records are scanned for activity newer than the cache — Codex
+session logs (`~/.codex/sessions` or `$CODEX_HOME/sessions`), OpenCode's local
+DB, T3's Antigravity turn records, and standalone `agy` CLI conversation
+databases — on startup, on every refresh, when the Tokens view is opened, and
+periodically while the dashboard stays open. Refreshing the Tokens page
+therefore updates all three providers without opening T3's Tokens page first.
 Cached input tokens and reasoning tokens are included in the combined total.
-The page shows the last scan time and does not send session contents anywhere.
+The page shows the last scan time and does not send session contents anywhere. Use the < and > buttons in its header to browse earlier months; > is disabled while viewing the current month.
 
 The cache-hit percentage is the exception to the monthly view: it is live,
 pooled over the trailing 24 hours across all providers from local OpenCode,

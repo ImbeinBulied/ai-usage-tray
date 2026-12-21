@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -85,6 +86,21 @@ type monthlyTokenUsage struct {
 
 var monthlyTokens monthlyTokenUsage
 
+// tokenMonthOffset is 0 for the current month and negative for earlier
+// months. It is shared with the refresh goroutine, hence atomic.
+var tokenMonthOffset atomic.Int32
+
+// shiftTokenMonth moves the displayed month by delta months. Future months
+// are not browsable; it reports whether the selection actually changed.
+func shiftTokenMonth(delta int) bool {
+	next := tokenMonthOffset.Load() + int32(delta)
+	if next > 0 {
+		return false
+	}
+	tokenMonthOffset.Store(next)
+	return true
+}
+
 // monthlyTokensMu guards publication of monthlyTokens: scans run on a
 // background goroutine (see localrefresh.go) while painters read it.
 var monthlyTokensMu sync.RWMutex
@@ -142,7 +158,75 @@ func pickMonthlySummary(entries []tokenUsageEntry, monthStart time.Time) tokenUs
 	return best
 }
 
+// localTokenDeltas holds the day → model → tokens deltas from the four
+// local providers for one scan boundary.
+type localTokenDeltas struct {
+	codex       map[string]map[string]int64
+	codexOK     bool
+	openCode    map[string]map[string]int64
+	antigravity map[string]map[string]int64
+	cli         map[string]map[string]int64
+}
+
+// scanLocalTokenDeltas scans the independent local records for one `after`
+// boundary. Callers merge the result with a day window so one scan can fill a
+// month prefix missing from T3's cache and another can cover the trailing
+// delta after that cache without double-counting.
+func scanLocalTokenDeltas(monthStart, monthEnd time.Time, after time.Time, location *time.Location) localTokenDeltas {
+	var out localTokenDeltas
+	var wg sync.WaitGroup
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		out.codex, out.codexOK = scanCodexSessionTokens(codexSessionsDir(), monthStart, after)
+	}()
+	go func() {
+		defer wg.Done()
+		out.openCode = scanOpenCodeTokenDelta(openCodeDBFile(), monthStart, monthEnd, after, location)
+	}()
+	go func() {
+		defer wg.Done()
+		out.antigravity = scanAntigravityTokenDelta(t3StateDBFile(), monthStart, monthEnd, after, location)
+	}()
+	go func() {
+		defer wg.Done()
+		out.cli = scanAntigravityCLITokenDelta(antigravityCLIConversationsDir(), monthStart, monthEnd, after, location)
+	}()
+	wg.Wait()
+	return out
+}
+
+// mergeTokenDeltas folds one provider's delta into extra, optionally limited
+// to days strictly before beforeDay (empty means all days). It reports
+// whether anything was added.
+func mergeTokenDeltas(extra map[string]map[string]map[string]int64, provider string, delta map[string]map[string]int64, beforeDay string) bool {
+	added := false
+	for day, models := range delta {
+		if beforeDay != "" && day >= beforeDay {
+			continue
+		}
+		for model, tokens := range models {
+			if model == "" || tokens <= 0 {
+				continue
+			}
+			if extra[provider] == nil {
+				extra[provider] = map[string]map[string]int64{}
+			}
+			if extra[provider][day] == nil {
+				extra[provider][day] = map[string]int64{}
+			}
+			extra[provider][day][model] += tokens
+			added = true
+		}
+	}
+	return added
+}
+
 func loadMonthlyTokens(now time.Time) {
+	loadMonthlyTokensForMonth(now, int(tokenMonthOffset.Load()))
+}
+
+func loadMonthlyTokensForMonth(now time.Time, offset int) {
 	var entries []tokenUsageEntry
 	if path := tokenUsageCacheFile(); path != "" {
 		entries, _ = loadTokenUsageEntries(path)
@@ -161,67 +245,60 @@ func loadMonthlyTokens(now time.Time) {
 		}
 	}
 	localNow := now.In(location)
-	month := time.Date(localNow.Year(), localNow.Month(), 1, 0, 0, 0, 0, location)
+	currentMonth := time.Date(localNow.Year(), localNow.Month(), 1, 0, 0, 0, 0, location)
+	month := currentMonth.AddDate(0, offset, 0)
 	latest := pickMonthlySummary(entries, month)
 
-	// Baseline from T3's cache, plus a live delta for everything recorded
-	// since that cache was read, scanned from local provider records. The
-	// delta is what lets Refresh update tokens without T3 rebuilding its
-	// cache first.
+	// A cached summary may be a rolling window (e.g. the last 7 days) rather
+	// than the whole month. Local records still hold the earlier turns, so
+	// the month is always tallied from its first day to the end of that month
+	// (up to today for the current one): scan the uncovered prefix from the
+	// 1st, then the trailing delta after the cache was read.
+	monthKey := month.Format("2006-01-02")
+	monthEnd := month.AddDate(0, 1, 0)
+	baselineStart := latest.SinceDay
+	prefixMissing := !hasCache || (baselineStart != "" && baselineStart > monthKey)
 	extra := map[string]map[string]map[string]int64{}
 	scanned := false
-	// The four delta sources are independent; scan them concurrently.
-	// (Monthly and TPS loads also run concurrently with each other, and
-	// all of them are served from per-file/per-DB result caches when the
-	// underlying stores have not changed since the previous scan.)
-	monthEnd := month.AddDate(0, 1, 0)
-	var codexDelta map[string]map[string]int64
-	var codexOK bool
-	var openCodeDelta, antigravityDelta, cliDelta map[string]map[string]int64
-	var wg sync.WaitGroup
-	wg.Add(4)
-	go func() {
-		defer wg.Done()
-		codexDelta, codexOK = scanCodexSessionTokens(codexSessionsDir(), month, latest.ReadAt)
-	}()
-	go func() {
-		defer wg.Done()
-		openCodeDelta = scanOpenCodeTokenDelta(openCodeDBFile(), month, monthEnd, latest.ReadAt, location)
-	}()
-	go func() {
-		defer wg.Done()
-		antigravityDelta = scanAntigravityTokenDelta(t3StateDBFile(), month, monthEnd, latest.ReadAt, location)
-	}()
-	go func() {
-		defer wg.Done()
-		cliDelta = scanAntigravityCLITokenDelta(antigravityCLIConversationsDir(), month, monthEnd, latest.ReadAt, location)
-	}()
-	wg.Wait()
-	if codexOK {
-		extra["codex"] = codexDelta
-		scanned = true
-	}
-	if len(openCodeDelta) > 0 {
-		extra["opencode"] = openCodeDelta
-		scanned = true
-	}
-	if len(antigravityDelta) > 0 {
-		extra["antigravity"] = antigravityDelta
-		scanned = true
-	}
-	if delta := cliDelta; len(delta) > 0 {
-		if extra["antigravity"] == nil {
-			extra["antigravity"] = map[string]map[string]int64{}
+
+	if prefixMissing {
+		prefixAfter := month
+		if !hasCache {
+			prefixAfter = time.Time{}
 		}
-		for day, models := range delta {
-			if extra["antigravity"][day] == nil {
-				extra["antigravity"][day] = map[string]int64{}
-			}
-			for model, tokens := range models {
-				extra["antigravity"][day][model] += tokens
-			}
+		d := scanLocalTokenDeltas(month, monthEnd, prefixAfter, location)
+		limit := ""
+		if hasCache {
+			limit = baselineStart
 		}
-		scanned = true
+		if d.codexOK && mergeTokenDeltas(extra, "codex", d.codex, limit) {
+			scanned = true
+		}
+		if mergeTokenDeltas(extra, "opencode", d.openCode, limit) {
+			scanned = true
+		}
+		if mergeTokenDeltas(extra, "antigravity", d.antigravity, limit) {
+			scanned = true
+		}
+		if mergeTokenDeltas(extra, "antigravity", d.cli, limit) {
+			scanned = true
+		}
+	}
+
+	if hasCache {
+		d := scanLocalTokenDeltas(month, monthEnd, latest.ReadAt, location)
+		if d.codexOK && mergeTokenDeltas(extra, "codex", d.codex, "") {
+			scanned = true
+		}
+		if mergeTokenDeltas(extra, "opencode", d.openCode, "") {
+			scanned = true
+		}
+		if mergeTokenDeltas(extra, "antigravity", d.antigravity, "") {
+			scanned = true
+		}
+		if mergeTokenDeltas(extra, "antigravity", d.cli, "") {
+			scanned = true
+		}
 	}
 	if !hasCache && !scanned {
 		return
@@ -229,7 +306,7 @@ func loadMonthlyTokens(now time.Time) {
 	if scanned {
 		latest.ReadAt = now
 	}
-	storeMonthlyTokens(aggregateMonthlyTokens(latest, extra, now))
+	storeMonthlyTokens(aggregateMonthlyTokens(latest, extra, month))
 }
 
 type codexSessionLine struct {

@@ -161,6 +161,69 @@ func TestLoadMonthlyTokensScansNewCodexSessionsAfterCache(t *testing.T) {
 	}
 }
 
+func TestLoadMonthlyTokensBackfillsMonthPrefixMissingFromCache(t *testing.T) {
+	original := monthlyTokens
+	t.Cleanup(func() { monthlyTokens = original })
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("LOCALAPPDATA", "")
+
+	cacheDir := filepath.Join(home, ".t3", "userdata")
+	if err := os.MkdirAll(cacheDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 10, 12, 5, 0, 0, time.UTC)
+	cacheTime := now.Add(-5 * time.Minute)
+	// T3 cached only a rolling window from Dec 8 onward.
+	cache := tokenUsageCache{Entries: []tokenUsageEntry{{Summary: tokenUsageSummary{
+		ReadAt: cacheTime, TimeZone: "UTC", SinceDay: "2026-12-08",
+		Buckets: []tokenUsageBucket{{
+			Day: "2026-12-09", Provider: "codex", Model: "gpt-6.2-sol",
+			Totals: tokenUsageTotals{UncachedInputTokens: 100},
+		}},
+	}}}}
+	data, err := json.Marshal(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "usage-summary-cache-v1.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	sessionDir := filepath.Join(home, ".codex", "sessions", "2026", "12")
+	if err := os.MkdirAll(sessionDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeSession := func(name, at string, input, output int64, mtime time.Time) {
+		lines := fmt.Sprintf(`{"timestamp":%q,"type":"turn_context","payload":{"model":"muse-x"}}`+"\n"+
+			`{"timestamp":%q,"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":%d,"output_tokens":%d},"last_token_usage":{"input_tokens":%d,"output_tokens":%d}}}}`+"\n",
+			at, at, input, output, input, output)
+		path := filepath.Join(sessionDir, name)
+		if err := os.WriteFile(path, []byte(lines), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Early-month turn: already in local records but outside the cache window.
+	writeSession("early.jsonl", "2026-12-02T10:00:00Z", 100, 50, time.Date(2026, 12, 2, 10, 5, 0, 0, time.UTC))
+	// Recent turn: covered by the trailing delta after the cache read.
+	writeSession("recent.jsonl", "2026-12-10T12:01:00Z", 200, 100, now)
+
+	loadMonthlyTokens(now)
+	if !monthlyTokens.Available {
+		t.Fatal("expected monthly tokens to be available")
+	}
+	// 100 cached + 150 prefix + 300 trailing, with no double-counting.
+	if got := monthlyTokens.Providers[0]; got.Provider != "codex" || got.Tokens != 550 {
+		t.Fatalf("expected full-month 550 Codex tokens, got %+v", got)
+	}
+}
+
 func TestLoadMonthlyTokensPrefersEntryCoveringMonthStart(t *testing.T) {
 	original := monthlyTokens
 	t.Cleanup(func() { monthlyTokens = original })
@@ -392,5 +455,77 @@ func TestScanAntigravityCLITokenDelta(t *testing.T) {
 	full := scanAntigravityCLITokenDelta(dir, monthStart, monthEnd, time.Time{}, time.UTC)
 	if len(full) != 2 || full["2026-12-10"]["gemini-test"] != 21248 || full["2026-12-11"]["gemini-test"] != 15 {
 		t.Fatalf("unexpected no-baseline CLI token delta: %+v", full)
+	}
+}
+
+func TestShiftTokenMonth(t *testing.T) {
+	tokenMonthOffset.Store(0)
+	t.Cleanup(func() { tokenMonthOffset.Store(0) })
+	if shiftTokenMonth(1) {
+		t.Fatal("future month must not be selectable")
+	}
+	if !shiftTokenMonth(-1) || tokenMonthOffset.Load() != -1 {
+		t.Fatalf("expected offset -1, got %d", tokenMonthOffset.Load())
+	}
+	if !shiftTokenMonth(-1) || tokenMonthOffset.Load() != -2 {
+		t.Fatalf("expected offset -2, got %d", tokenMonthOffset.Load())
+	}
+	if !shiftTokenMonth(1) || tokenMonthOffset.Load() != -1 {
+		t.Fatalf("expected offset -1, got %d", tokenMonthOffset.Load())
+	}
+}
+
+func TestLoadMonthlyTokensForPreviousMonth(t *testing.T) {
+	original := monthlyTokens
+	t.Cleanup(func() { monthlyTokens = original })
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("LOCALAPPDATA", "")
+
+	cacheDir := filepath.Join(home, ".t3", "userdata")
+	if err := os.MkdirAll(cacheDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	cache := tokenUsageCache{Entries: []tokenUsageEntry{{Summary: tokenUsageSummary{
+		ReadAt: now.Add(-time.Minute), TimeZone: "UTC", SinceDay: "2026-12-01",
+		Buckets: []tokenUsageBucket{{
+			Day: "2026-12-09", Provider: "codex", Model: "gpt-6.2-sol",
+			Totals: tokenUsageTotals{UncachedInputTokens: 9999},
+		}},
+	}}}}
+	data, err := json.Marshal(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "usage-summary-cache-v1.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	sessionDir := filepath.Join(home, ".codex", "sessions", "2026", "11", "20")
+	if err := os.MkdirAll(sessionDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	lines := "" +
+		`{"timestamp":"2026-11-20T10:00:00Z","type":"turn_context","payload":{"model":"muse-x"}}` + "\n" +
+		`{"timestamp":"2026-11-20T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"output_tokens":50},"last_token_usage":{"input_tokens":100,"output_tokens":50}}}}` + "\n"
+	sessionPath := filepath.Join(sessionDir, "rollout.jsonl")
+	if err := os.WriteFile(sessionPath, []byte(lines), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Date(2026, 11, 20, 10, 5, 0, 0, time.UTC)
+	if err := os.Chtimes(sessionPath, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+
+	loadMonthlyTokensForMonth(now, -1)
+	if !monthlyTokens.Available || monthlyTokens.Month.Month() != time.November {
+		t.Fatalf("expected November view, got %+v", monthlyTokens)
+	}
+	if got := monthlyTokens.Providers[0]; got.Provider != "codex" || got.Tokens != 150 {
+		t.Fatalf("expected only November's 150 Codex tokens, got %+v", got)
 	}
 }
