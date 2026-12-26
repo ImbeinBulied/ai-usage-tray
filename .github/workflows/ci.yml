@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: Go ${{ matrix.go-version }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: outputs/usage-go
+    strategy:
+      fail-fast: false
+      matrix:
+        go-version: ['1.22', 'stable']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go-version }}
+          cache-dependency-path: outputs/usage-go/go.sum
+      - name: Test
+        run: go test ./...
+      - name: Race test
+        run: go test -race ./...
+      - name: Vet
+        run: go vet ./...
+
+  linux-widget:
+    name: Linux widget tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: outputs/usage-go
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Tk and Xvfb
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-tk xvfb
+      - name: Widget tests
+        run: xvfb-run -a python3 widget_linux_test.py
+
+  windows-build:
+    name: Windows cross-build (Go ${{ matrix.go-version }})
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: outputs/usage-go
+    strategy:
+      fail-fast: false
+      matrix:
+        go-version: ['1.22', 'stable']
+        goarch: [amd64, '386']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go-version }}
+          cache-dependency-path: outputs/usage-go/go.sum
+      - name: Build
+        env:
+          GOOS: windows
+          GOARCH: ${{ matrix.goarch }}
+        run: go build -trimpath -ldflags="-s -w -H windowsgui" -o "$RUNNER_TEMP/UsageTray.exe" .

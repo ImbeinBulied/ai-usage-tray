@@ -278,3 +278,11 @@ Run the Linux widget tests when Tk and an X11 display are available:
 cd outputs/usage-go
 python3 widget_linux_test.py
 ```
+
+[CI](.github/workflows/ci.yml) runs these checks on Go 1.22 and the latest
+stable Go, along with race tests, `go vet`, Linux widget tests under Xvfb, and
+Windows cross-builds.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
