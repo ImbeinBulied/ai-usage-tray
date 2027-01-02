@@ -71,10 +71,11 @@ var liveTPS liveSpeedSummary
 // liveCacheSample is one turn/step's input-token breakdown, normalized to
 // the disjoint fields of tokenUsageTotals (uncached + cached + creation).
 type liveCacheSample struct {
-	Provider string
-	Model    string
-	Totals   tokenUsageTotals
-	At       time.Time
+	responseKey string
+	Provider    string
+	Model       string
+	Totals      tokenUsageTotals
+	At          time.Time
 }
 
 type liveCacheSummary struct {
@@ -220,9 +221,7 @@ func loadLiveTPS(now time.Time) {
 	}
 	liveMu.Lock()
 	defer liveMu.Unlock()
-	if len(cacheSamples) > 0 {
-		liveCache = aggregateLiveCache(cacheSamples, now)
-	}
+	liveCache = aggregateLiveCache(cacheSamples, now)
 	if len(all) == 0 {
 		return
 	}
@@ -234,7 +233,7 @@ func aggregateLiveCache(samples []liveCacheSample, now time.Time) liveCacheSumma
 	var totals tokenUsageTotals
 	count := 0
 	for _, s := range samples {
-		if s.At.IsZero() || s.At.Before(cutoff) || s.Totals.inputTotal() <= 0 {
+		if s.At.IsZero() || s.At.Before(cutoff) || s.At.After(now) || s.Totals.inputTotal() <= 0 {
 			continue
 		}
 		totals.UncachedInputTokens += s.Totals.UncachedInputTokens
@@ -351,29 +350,39 @@ func scanCodexTPS(dir string, maxFiles int) ([]tpsSample, []liveCacheSample) {
 		size    int64
 	}
 	var files []fileEntry
-	_ = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+	roots := map[string]bool{}
+	for _, root := range codexLogDirs(dir) {
+		if roots[root] {
+			continue
+		}
+		roots[root] = true
+		_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+				return nil
+			}
+			if info, statErr := entry.Info(); statErr == nil {
+				files = append(files, fileEntry{path: path, modTime: info.ModTime(), size: info.Size()})
+			}
 			return nil
-		}
-		if info, statErr := entry.Info(); statErr == nil {
-			files = append(files, fileEntry{path: path, modTime: info.ModTime(), size: info.Size()})
-		}
-		return nil
-	})
+		})
+	}
 	sort.Slice(files, func(i, j int) bool {
 		return files[i].modTime.After(files[j].modTime)
 	})
-	if len(files) > maxFiles {
-		files = files[:maxFiles]
+	// The speed sample limit must not truncate the 24-hour cache window.
+	cutoff := time.Now().Add(-liveCacheWindow)
+	for len(files) > maxFiles && files[len(files)-1].modTime.Before(cutoff) {
+		files = files[:len(files)-1]
 	}
-
+	seen := map[string]bool{}
+	speeds := map[tpsSample]bool{}
 	// Session files are append-only and repeat scans (every refresh and
 	// every second while the dashboard is open) otherwise reparse all of them.
 	// Reuse samples for files whose size and modtime are unchanged.
 	var out []tpsSample
 	var cacheOut []liveCacheSample
 	keep := make(map[string]bool, len(files))
-	for _, f := range files {
+	for i, f := range files {
 		keep[f.path] = true
 		codexTPSCache.Lock()
 		entry, hit := codexTPSCache.entries[f.path]
@@ -385,8 +394,20 @@ func scanCodexTPS(dir string, maxFiles int) ([]tpsSample, []liveCacheSample) {
 			codexTPSCache.entries[f.path] = entry
 			codexTPSCache.Unlock()
 		}
-		out = append(out, entry.tps...)
-		cacheOut = append(cacheOut, entry.cache...)
+		if i < maxFiles {
+			for _, sample := range entry.tps {
+				if !speeds[sample] {
+					speeds[sample] = true
+					out = append(out, sample)
+				}
+			}
+		}
+		for _, sample := range entry.cache {
+			if !seen[sample.responseKey] {
+				seen[sample.responseKey] = true
+				cacheOut = append(cacheOut, sample)
+			}
+		}
 	}
 	codexTPSCache.Lock()
 	for path := range codexTPSCache.entries {
@@ -506,17 +527,6 @@ func scanCodexTPSFile(path string) ([]tpsSample, []liveCacheSample) {
 					copied := *event.Info.TotalTokenUsage
 					prevTotal = &copied
 				}
-				if model != "" && event.Info.LastTokenUsage != nil {
-					last := event.Info.LastTokenUsage
-					if last.InputTokens+last.CachedInputTokens+last.CacheWriteInputTokens > 0 {
-						cacheOut = append(cacheOut, liveCacheSample{
-							Provider: "codex",
-							Model:    model,
-							Totals:   totalInputCacheTotals(last.InputTokens, last.CachedInputTokens, last.CacheWriteInputTokens),
-							At:       ts,
-						})
-					}
-				}
 				if model == "" || stepStart.IsZero() || event.Info.LastTokenUsage == nil {
 					stepStart = ts
 					stepEnd = time.Time{}
@@ -545,6 +555,14 @@ func scanCodexTPSFile(path string) ([]tpsSample, []liveCacheSample) {
 				}
 				stepStart = ts
 				stepEnd = time.Time{}
+			}
+		}
+	}
+	// Use the monthly parser's response identities and legacy fallback.
+	if info, err := file.Stat(); err == nil {
+		for _, c := range codexTokenContributions(path, info) {
+			if c.Input.inputTotal() > 0 {
+				cacheOut = append(cacheOut, liveCacheSample{responseKey: c.ID, Provider: "codex", Model: c.Model, Totals: c.Input, At: c.At})
 			}
 		}
 	}

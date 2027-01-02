@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 )
@@ -260,6 +262,8 @@ func loadTokenUsageEntries(path string) ([]tokenUsageEntry, bool) {
 // token count attributed to it. Window/month filters apply later, over
 // these, so one parse serves every scan parameters combination.
 type codexTokenContribution struct {
+	Input tokenUsageTotals
+	ID    string
 	At    time.Time
 	Model string
 	Count int64
@@ -307,14 +311,32 @@ func parseCodexTokenContributions(path string) []codexTokenContribution {
 	defer file.Close()
 
 	var out []codexTokenContribution
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	session := filepath.Base(path)
+	modern := false
+	// Large attachment lines must not stop the scan before later usage events.
+	reader := bufio.NewReaderSize(file, 64*1024)
 	model := ""
 	var prevTotal *codexTokenUsage
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		// Only turn_context (model) and token_count events add totals.
-		if len(line) == 0 || (!bytes.Contains(line, []byte("turn_context")) && !bytes.Contains(line, []byte("token_count"))) {
+	for {
+		line, more, err := reader.ReadLine()
+		if err != nil {
+			break
+		}
+		if more {
+			// Retain up to the old parser limit, draining larger lines in chunks.
+			buf := append([]byte(nil), line...)
+			for more && err == nil {
+				line, more, err = reader.ReadLine()
+				if len(buf) <= 4<<20 {
+					buf = append(buf, line...)
+				}
+			}
+			if len(buf) > 4<<20 {
+				continue
+			}
+			line = buf
+		}
+		if len(line) == 0 || (!bytes.Contains(line, []byte("turn_context")) && !bytes.Contains(line, []byte("session_meta")) && !bytes.Contains(line, []byte("token_usage_record")) && !bytes.Contains(line, []byte("token_count"))) {
 			continue
 		}
 		var record codexSessionLine
@@ -322,12 +344,39 @@ func parseCodexTokenContributions(path string) []codexTokenContribution {
 			continue
 		}
 		switch record.Type {
+		case "session_meta":
+			var meta struct{ ID string }
+			if json.Unmarshal(record.Payload, &meta) == nil && meta.ID != "" {
+				session = meta.ID
+			}
+		case "token_usage_record":
+			var r struct {
+				ResponseID string `json:"response_id"`
+				Model      string
+				Usage      codexTokenUsage
+			}
+			ts, err := time.Parse(time.RFC3339Nano, record.Timestamp)
+			if err != nil || json.Unmarshal(record.Payload, &r) != nil || r.ResponseID == "" {
+				continue
+			}
+			count := r.Usage.InputTokens + r.Usage.OutputTokens
+			if r.Model == "" {
+				r.Model = model
+			}
+			if count > 0 && r.Model != "" {
+				modern = true
+				out = append(out, codexTokenContribution{ID: "response:" + r.ResponseID, At: ts, Model: r.Model, Count: count, Input: totalInputCacheTotals(r.Usage.InputTokens, r.Usage.CachedInputTokens, r.Usage.CacheWriteInputTokens)})
+			}
 		case "turn_context":
 			var ctx codexTurnContext
 			if json.Unmarshal(record.Payload, &ctx) == nil && ctx.Model != "" {
 				model = ctx.Model
 			}
 		case "event_msg":
+			// New logs also emit token_count snapshots for the same responses.
+			if modern {
+				continue
+			}
 			var event codexTokenCountEvent
 			if json.Unmarshal(record.Payload, &event) != nil || event.Type != "token_count" || event.Info == nil {
 				continue
@@ -352,7 +401,7 @@ func parseCodexTokenContributions(path string) []codexTokenContribution {
 				count += lu.ReasoningOutputTokens
 			}
 			if count > 0 {
-				out = append(out, codexTokenContribution{At: ts, Model: model, Count: count})
+				out = append(out, codexTokenContribution{ID: fmt.Sprintf("legacy:%s:%s:%s:%d", session, record.Timestamp, model, count), At: ts, Model: model, Count: count, Input: totalInputCacheTotals(lu.InputTokens, lu.CachedInputTokens, lu.CacheWriteInputTokens)})
 			}
 		}
 	}

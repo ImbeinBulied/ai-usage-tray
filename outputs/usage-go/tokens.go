@@ -337,44 +337,78 @@ type codexTokenUsage struct {
 	TotalTokens           int64 `json:"total_tokens"`
 }
 
-// scanCodexSessionTokens returns tokens by day, then model, for events in
-// month after the given time. With a non-zero after it walks the whole
-// sessions tree (sessions started in an earlier month can continue into
-// this one) but only parses files modified after that time. Files are
-// parsed in parallel and their parsed contributions are cached by
-// (path, size, modtime) — session logs are append-only, so unchanged files
-// (the vast majority on a repeat scan) never re-parse.
+// Read the same provider configuration as T3 without changing the tray's
+// own Codex login. A session may have been copied, continued or archived.
+func codexLogDirs(primary string) []string {
+	var dirs []string
+	add := func(dir string) {
+		if dir != "" {
+			dirs = append(dirs, dir, filepath.Join(filepath.Dir(dir), "archived_sessions"))
+		}
+	}
+	add(primary)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return dirs
+	}
+	var settings struct {
+		ProviderInstances map[string]struct {
+			Driver string
+			Config struct{ HomePath string }
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".t3", "userdata", "settings.json"))
+	if err == nil && json.Unmarshal(data, &settings) == nil {
+		for _, provider := range settings.ProviderInstances {
+			path := strings.TrimSpace(provider.Config.HomePath)
+			if provider.Driver != "codex" || path == "" {
+				continue
+			}
+			if strings.HasPrefix(path, "~/") {
+				path = filepath.Join(home, path[2:])
+			}
+			if filepath.IsAbs(path) {
+				add(filepath.Join(path, "sessions"))
+			}
+		}
+	}
+	return dirs
+}
+
 func scanCodexSessionTokens(dir string, month time.Time, after time.Time) (map[string]map[string]int64, bool) {
-	if dir == "" {
-		return nil, false
-	}
-	monthDir := filepath.Join(dir, month.Format("2006"), month.Format("01"))
-	walkRoot := dir
-	if after.IsZero() {
-		walkRoot = monthDir
-	}
-	if _, err := os.Stat(walkRoot); err != nil {
-		return nil, false
-	}
 	type candidate struct {
 		path string
 		info os.FileInfo
 	}
 	var files []candidate
-	_ = filepath.WalkDir(walkRoot, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
-			return nil
+	roots := map[string]bool{}
+	for _, walkRoot := range codexLogDirs(dir) {
+		if roots[walkRoot] {
+			continue
 		}
-		info, statErr := entry.Info()
-		if statErr != nil {
-			return nil
+		if _, err := os.Stat(walkRoot); err != nil {
+			continue
 		}
-		if !after.IsZero() && !info.ModTime().After(after) {
+		roots[walkRoot] = true
+		_ = filepath.WalkDir(walkRoot, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+				return nil
+			}
+			info, statErr := entry.Info()
+			if statErr != nil {
+				return nil
+			}
+			if !after.IsZero() && !info.ModTime().After(after) {
+				return nil
+			}
+			files = append(files, candidate{path, info})
 			return nil
-		}
-		files = append(files, candidate{path, info})
-		return nil
-	})
+		})
+	}
+	if len(roots) == 0 {
+		return nil, false
+	}
+	seen := map[string]bool{}
 	loc := month.Location()
 	monthKey := month.Format("2006-01")
 	totals := map[string]map[string]int64{}
@@ -387,28 +421,19 @@ func scanCodexSessionTokens(dir string, month time.Time, after time.Time) (map[s
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			local := map[string]map[string]int64{}
-			for _, c := range codexTokenContributions(f.path, f.info) {
-				if !after.IsZero() && !c.At.After(after) {
-					continue
-				}
-				if c.At.In(loc).Format("2006-01") != monthKey {
-					continue
-				}
-				dayKey := c.At.In(loc).Format("2006-01-02")
-				if local[dayKey] == nil {
-					local[dayKey] = map[string]int64{}
-				}
-				local[dayKey][c.Model] += c.Count
-			}
+			events := codexTokenContributions(f.path, f.info)
 			totalsMu.Lock()
-			for dayKey, models := range local {
-				if totals[dayKey] == nil {
-					totals[dayKey] = map[string]int64{}
+			for _, c := range events {
+				ts := c.At.In(loc)
+				if !c.At.After(after) || ts.Format("2006-01") != monthKey || seen[c.ID] {
+					continue
 				}
-				for model, n := range models {
-					totals[dayKey][model] += n
+				seen[c.ID] = true
+				day := ts.Format("2006-01-02")
+				if totals[day] == nil {
+					totals[day] = map[string]int64{}
 				}
+				totals[day][c.Model] += c.Count
 			}
 			totalsMu.Unlock()
 		}(f)

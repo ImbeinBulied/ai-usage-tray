@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -67,6 +68,7 @@ func TestCompactTokenCount(t *testing.T) {
 }
 
 func TestLoadMonthlyTokensReadsT3Cache(t *testing.T) {
+	t.Setenv("CODEX_HOME", "")
 	original := monthlyTokens
 	t.Cleanup(func() { monthlyTokens = original })
 	home := t.TempDir()
@@ -527,5 +529,48 @@ func TestLoadMonthlyTokensForPreviousMonth(t *testing.T) {
 	}
 	if got := monthlyTokens.Providers[0]; got.Provider != "codex" || got.Tokens != 150 {
 		t.Fatalf("expected only November's 150 Codex tokens, got %+v", got)
+	}
+}
+
+func TestCodexOverlappingHomes(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", "")
+	write := func(name, data string) {
+		t.Helper()
+		path := filepath.Join(home, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		stamp := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+		if err := os.Chtimes(path, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".t3/userdata/settings.json", `{"providerInstances":{"codex":{"driver":"codex","config":{"homePath":"~/isolated"}}}}`)
+	legacy := `{"type":"session_meta","payload":{"id":"shared"}}
+{"type":"turn_context","payload":{"model":"gpt"}}
+{"type":"event_msg","timestamp":"2026-12-10T12:00:00Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":15}}}}
+`
+	response := func(id string) string {
+		return fmt.Sprintf(`{"type":"token_usage_record","timestamp":"2026-12-10T12:01:00Z","payload":{"response_id":%q,"model":"gpt","usage":{"input_tokens":20,"cached_input_tokens":10,"output_tokens":5,"reasoning_output_tokens":3}}}
+{"type":"event_msg","timestamp":"2026-12-10T12:01:01Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":20,"output_tokens":5}}}}
+`, id)
+	}
+	write(".codex/sessions/a.jsonl", legacy+response("shared")+response("desktop"))
+	write("isolated/archived_sessions/b.jsonl", legacy+response("shared")+strings.Repeat("x", 5<<20)+"\n"+response("t3"))
+	month := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		after time.Time
+		want  int64
+	}{{time.Time{}, 90}, {month.Add(9*24*time.Hour + 12*time.Hour), 75}} {
+		got, ok := scanCodexSessionTokens(codexSessionsDir(), month, tc.after)
+		if !ok || got["2026-12-10"]["gpt"] != tc.want {
+			t.Fatalf("after %v: got %v, want %d", tc.after, got, tc.want)
+		}
 	}
 }

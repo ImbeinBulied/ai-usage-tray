@@ -47,6 +47,8 @@ func TestScanCodexTPSFileMeasuresGenerationAcrossToolCalls(t *testing.T) {
 // Repeat scans reuse cached samples for unchanged files but must rescan a
 // file that grew (session logs are append-only).
 func TestScanCodexTPSCacheRescansChangedFile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
 	dir := t.TempDir()
 	path := filepath.Join(dir, "rollout.jsonl")
 	oneTurn := "" +
@@ -88,5 +90,32 @@ func TestScanCodexTPSCacheRescansChangedFile(t *testing.T) {
 	grown, _ := scanCodexTPS(dir, 40)
 	if len(grown) != 2 {
 		t.Fatalf("after append: expected 2 samples (changed file rescanned), got %d", len(grown))
+	}
+}
+
+func TestLiveCodexHomes(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", "")
+	write := func(path, data string) {
+		path = filepath.Join(home, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".t3/userdata/settings.json", `{"providerInstances":{"codex":{"driver":"codex","config":{"homePath":"~/isolated"}}}}`)
+	a := `{"timestamp":"2027-01-01T00:00:00Z","type":"token_usage_record","payload":{"response_id":"a","model":"gpt","usage":{"input_tokens":100,"cached_input_tokens":90}}}
+`
+	write(".codex/sessions/a.jsonl", a)
+	write("isolated/archived_sessions/b.jsonl", a+`{"timestamp":"2027-01-01T00:01:00Z","type":"token_usage_record","payload":{"response_id":"b","model":"gpt","usage":{"input_tokens":200,"cached_input_tokens":190}}}
+`)
+	_, samples := scanCodexTPS(codexSessionsDir(), 1)
+	got := aggregateLiveCache(samples, time.Date(2027, 1, 1, 1, 0, 0, 0, time.UTC))
+	if got.Samples != 2 || got.Totals.CachedInputTokens != 280 || got.Totals.inputTotal() != 300 {
+		t.Fatalf("unexpected live cache: %+v", got)
 	}
 }
