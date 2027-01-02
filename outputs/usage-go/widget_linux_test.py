@@ -98,13 +98,13 @@ class HoverTest(unittest.TestCase):
 
                 now.return_value = transition - 9
                 pill.show_transition({"Boundary": transition, "Upcoming": upcoming, "Duration": "3h 0m"})
-                self.assertEqual(displayed(), [f"DeepSeek {upcoming} in", "00:09"])
+                self.assertEqual(displayed(), [f"DeepSeek Go {upcoming} in", "00:09"])
                 now.return_value = transition - 1
                 pill.tick()
                 self.assertEqual(displayed(), ["00:01"])
                 now.return_value = transition
                 pill.tick()
-                self.assertEqual(displayed(), [f"DeepSeek {upcoming}", "3h 0m left"])
+                self.assertEqual(displayed(), [f"DeepSeek Go {upcoming}", "3h 0m left"])
                 now.return_value = transition + 7
                 pill.tick()
                 self.assertEqual(pill.window.state(), "withdrawn")
@@ -120,7 +120,7 @@ class HoverTest(unittest.TestCase):
             pill.tick()
         text_items = [i for i in pill.canvas.find_all() if pill.canvas.type(i) == "text"]
         self.assertEqual([pill.canvas.itemcget(i, "text") for i in text_items],
-                         ["DeepSeek Off-peak", "63h 0m left"])
+                         ["DeepSeek Go Off-peak", "63h 0m left"])
         title_right = pill.canvas.bbox(text_items[0])[2]
         duration_left = pill.canvas.bbox(text_items[1])[0]
         self.assertGreaterEqual(duration_left - title_right, self.tray.px(6))

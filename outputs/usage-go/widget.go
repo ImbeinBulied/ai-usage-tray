@@ -132,12 +132,12 @@ func percent(q quota, ok bool) string {
 }
 func statusDeep() string {
 	if alertPeriod != "" {
-		return "DeepSeek " + strings.ToLower(alertPeriod) + " in " + remainingPeriod
+		return "DeepSeek Go " + strings.ToLower(alertPeriod) + " in " + remainingPeriod
 	}
 	if remainingPeriod != "" {
-		return "DeepSeek " + strings.ToLower(period) + " · " + remainingPeriod
+		return "DeepSeek Go " + strings.ToLower(period) + " · " + remainingPeriod
 	}
-	return "DeepSeek " + strings.ToLower(period)
+	return "DeepSeek Go " + strings.ToLower(period)
 }
 
 func deepSeekInk() color {

@@ -338,7 +338,7 @@ class DeepSeekPill:
         if self.window is None:
             self.window = tk.Toplevel(self.tray.root, class_="AI Usage Tray")
             self.window.withdraw()
-            self.window.title("DeepSeek countdown")
+            self.window.title("DeepSeek Go countdown")
             self.window.attributes("-type", "utility")
             self.window.attributes("-topmost", True)
             self.window.resizable(False, False)
@@ -370,10 +370,10 @@ class DeepSeekPill:
             return
         upcoming = self.alert["Upcoming"]
         if until <= 0:
-            title = "DeepSeek " + upcoming
+            title = "DeepSeek Go " + upcoming
             text = self.alert["Duration"] + " left" if self.alert["Duration"] else ""
         else:
-            title = "DeepSeek " + upcoming + " in"
+            title = "DeepSeek Go " + upcoming + " in"
             minutes, seconds = divmod(math.ceil(until), 60)
             text = f"{minutes:02d}:{seconds:02d}"
         px = self.tray.px

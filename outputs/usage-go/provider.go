@@ -783,53 +783,26 @@ merged:
 	return result, nil
 }
 
-var holidays = map[int][]string{2026: {"0101-0103", "0215-0223", "0404-0406", "0501-0505", "0619-0621", "0925-0927", "1001-1007"}, 2027: {"0101-0103", "0205-0213", "0403-0405", "0501-0505", "0609-0609", "0915-0915", "1001-1007"}}
-
-func day(d time.Time) string {
-	if d.Weekday() == time.Saturday || d.Weekday() == time.Sunday {
-		return "Off-peak"
-	}
-	intervals, ok := holidays[d.Year()]
-	if !ok {
-		return "Unverified"
-	}
-	for _, r := range intervals {
-		if s := d.Format("0102"); s >= r[:4] && s <= r[5:] {
-			return "Off-peak"
-		}
-	}
-	return "Weekday"
-}
+// OpenCode Go uses UTC weekdays, including Chinese holidays.
+// https://github.com/anomalyco/opencode/issues/53071
 func deep(now time.Time) (string, string, time.Time) {
 	now = now.UTC()
 	start := now.Truncate(24 * time.Hour)
 	period := "Off-peak"
-	h := now.Hour()
-	if h >= 1 && h < 4 || h >= 6 && h < 10 {
-		switch day(start) {
-		case "Weekday":
-			period = "Peak"
-		case "Unverified":
-			period = "Unverified"
-		}
-	}
-	for i := 0; i < 14; i++ {
+	for i := 0; i <= 3; i++ {
 		d := start.AddDate(0, 0, i)
-		s := day(d)
-		if s == "Unverified" {
-			break
-		}
-		if s != "Weekday" {
+		if d.Weekday() == time.Saturday || d.Weekday() == time.Sunday {
 			continue
 		}
 		for _, hr := range []int{1, 4, 6, 10} {
+			upcoming := "Off-peak"
+			if hr == 1 || hr == 6 {
+				upcoming = "Peak"
+			}
 			if next := d.Add(time.Duration(hr) * time.Hour); next.After(now) {
-				upcoming := "Off-peak"
-				if hr == 1 || hr == 6 {
-					upcoming = "Peak"
-				}
 				return period, upcoming, next
 			}
+			period = upcoming
 		}
 	}
 	return period, "", time.Time{}

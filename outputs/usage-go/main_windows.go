@@ -724,7 +724,7 @@ func run() {
 	launch = makeWindow(launcherClass, "AI Usage Button", floating, iconSize, iconSize)
 	dashboard = makeWindow(dashboardClass, "AI Usage Dashboard", 0x88, width, height)
 	preview = makeWindow(previewClass, "AI Usage Preview", floating, hoverWidth, hoverHeight)
-	pill = makeWindow(pillClass, "DeepSeek Countdown", floating|0x80000|0x20, 187, pillHeight)
+	pill = makeWindow(pillClass, "DeepSeek Go Countdown", floating|0x80000|0x20, 219, pillHeight)
 	if launch == 0 || dashboard == 0 || preview == 0 || pill == 0 {
 		exitLog("start: CreateWindowExW failed launch=%d dashboard=%d preview=%d pill=%d", launch, dashboard, preview, pill)
 		return

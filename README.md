@@ -39,8 +39,8 @@ Provider health — data sources, attempts, and errors:
 - Displays reset dates and times, including short quota windows.
 - Provides a compact hover preview and a draggable floating launcher.
 - Supports Light, Dark, and Follow Windows themes on Windows.
-- Counts down DeepSeek peak and off-peak transitions for users who rely on
-  scheduled pricing or availability.
+- Shows the OpenCode Go DeepSeek schedule. Peak hours are Monday through Friday
+  01:00–04:00 and 06:00–10:00 UTC, [including Chinese public holidays](https://github.com/anomalyco/opencode/issues/53071).
 - Warns during the final ten minutes before a DeepSeek transition.
 - Sends deduplicated low-quota and over-pace alerts, and provider-failure
   alerts only after sustained failures (see [Alerts and provider

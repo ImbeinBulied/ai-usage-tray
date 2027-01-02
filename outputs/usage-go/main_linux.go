@@ -88,7 +88,7 @@ func runTray() {
 	providerAlertsItem := alerts.AddSubMenuItemCheckbox("Provider failure warnings", "", alertConfig.ProviderErrors)
 	quit := systray.AddMenuItem("Quit", "")
 	systray.AddSeparator()
-	deepSeek := systray.AddMenuItem("DeepSeek", "")
+	deepSeek := systray.AddMenuItem("OpenCode Go · DeepSeek", "")
 	deepSeek.Disable()
 	statusItem := systray.AddMenuItem(status, "")
 	statusItem.Disable()
@@ -162,7 +162,7 @@ func runTray() {
 		if deepWarning(now, next) {
 			alertPeriod = upcoming
 		}
-		label := fmt.Sprintf("DeepSeek · %s → %s in %s", current, upcoming, countdown)
+		label := fmt.Sprintf("OpenCode Go · DeepSeek · %s → %s in %s", current, upcoming, countdown)
 		// Both countdown text and the warning change on minute boundaries
 		// relative to the next transition.
 		delay := next.Sub(now) % time.Minute
@@ -185,7 +185,7 @@ func runTray() {
 		}
 		title := trayTitle
 		if warning {
-			title = "DeepSeek " + upcoming + " in " + countdown
+			title = "DeepSeek Go " + upcoming + " in " + countdown
 		}
 		systray.SetTitle(title)
 		return delay

@@ -61,7 +61,7 @@ func animatePill(now time.Time) {
 	if p.boundary.IsZero() || pill == 0 {
 		return
 	}
-	size := 187
+	size := 219
 	opacity := 255
 	animation := false
 	if !p.arrived.IsZero() {
@@ -126,7 +126,7 @@ func paintPill(d painter, now time.Time) {
 		g("DeleteObject", dot)
 	}
 	if !p.arrived.IsZero() {
-		title := "DeepSeek " + p.upcoming
+		title := "DeepSeek Go " + p.upcoming
 		tail := p.duration
 		if tail != "" {
 			tail += " left"
@@ -137,7 +137,7 @@ func paintPill(d painter, now time.Time) {
 	}
 	secs := max(0, int((p.boundary.Sub(now)+time.Second-1)/time.Second))
 	if p.width > 83 {
-		d.label("DeepSeek "+p.upcoming+" in", 21, 0, p.width-84, pillHeight, 12, 600, rgb(235, 237, 234), 0)
+		d.label("DeepSeek Go "+p.upcoming+" in", 21, 0, p.width-84, pillHeight, 12, 600, rgb(235, 237, 234), 0)
 	}
 	d.label(fmt.Sprintf("%02d:%02d", secs/60, secs%60), p.width-53, 0, 44, pillHeight, 13, 700, color, 2)
 }
