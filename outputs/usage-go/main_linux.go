@@ -74,6 +74,7 @@ func runTray() {
 	systray.SetIcon(normalIcon)
 	open := systray.AddMenuItem("Open dashboard", "")
 	tokens := systray.AddMenuItem("Monthly tokens", "")
+	tps := systray.AddMenuItem("Model speed (TPS)", "")
 	compact := systray.AddMenuItem("Compact preview", "")
 	health := systray.AddMenuItem("Provider health", "")
 	refresh := systray.AddMenuItem("Refresh usage", "")
@@ -117,6 +118,7 @@ func runTray() {
 		log.Printf("desktop widget: %v", err)
 		open.Disable()
 		tokens.Disable()
+		tps.Disable()
 		compact.Disable()
 		health.Disable()
 	} else {
@@ -199,6 +201,11 @@ func runTray() {
 		var schedule refreshSchedule
 		var checking refreshSelection
 		manualPending := false
+		dashboardOpen := false
+		previewOpen := false
+		pushWidget := func(view string, now time.Time) {
+			widget.update(view, now, dashboardOpen, previewOpen)
+		}
 		startRefresh := func(manual bool) {
 			if refreshing {
 				manualPending = manualPending || (manual && checking != allProviders)
@@ -217,7 +224,7 @@ func runTray() {
 			refresh.Disable()
 			status = "Refreshing usage…"
 			statusItem.SetTitle(status)
-			widget.update("", now)
+			pushWidget("", now)
 			go func() { results <- fetchUsage(selected) }()
 		}
 		if len(data) > 0 {
@@ -225,49 +232,82 @@ func runTray() {
 		}
 		startRefresh(true)
 
-		dashboardOpen := false
-		previewOpen := false
+		var livePollTimer *time.Timer
 		var livePoll <-chan time.Time
-		syncLivePoll := func() {
-			if interval := liveSpeedPollInterval(dashboardOpen, dashboardHealth, previewOpen); interval > 0 {
-				livePoll = time.After(interval)
-			} else {
-				livePoll = nil
+		stopLivePoll := func() {
+			if livePollTimer != nil {
+				if !livePollTimer.Stop() {
+					select {
+					case <-livePollTimer.C:
+					default:
+					}
+				}
 			}
+			livePoll = nil
+		}
+		defer stopLivePoll()
+		syncLivePoll := func() {
+			interval := liveSpeedPollInterval(dashboardOpen, dashboardHealth, previewOpen)
+			if interval <= 0 {
+				stopLivePoll()
+				return
+			}
+			if livePollTimer == nil {
+				livePollTimer = time.NewTimer(interval)
+			} else {
+				if !livePollTimer.Stop() {
+					select {
+					case <-livePollTimer.C:
+					default:
+					}
+				}
+				livePollTimer.Reset(interval)
+			}
+			livePoll = livePollTimer.C
 		}
 
 		for {
 			select {
 			case <-quit.ClickedCh:
 				log.Printf("quitting: Quit selected in tray menu")
-				if widget != nil {
-					widget.input.Close()
-				}
+				widget.close()
 				systray.Quit()
 				return
 			case <-open.ClickedCh:
-				widget.update("full", time.Now())
+				dashboardHealth = false
+				dashboardTokens = false
+				dashboardTPS = false
+				syncLivePoll()
+				pushWidget("full", time.Now())
 			case <-tokens.ClickedCh:
 				dashboardHealth = false
 				dashboardTokens = true
 				dashboardTPS = false
 				requestLocalRefresh()
 				syncLivePoll()
-				widget.update("", time.Now())
+				pushWidget("full", time.Now())
+			case <-tps.ClickedCh:
+				dashboardHealth = false
+				dashboardTokens = false
+				dashboardTPS = true
+				requestLocalRefresh()
+				syncLivePoll()
+				pushWidget("full", time.Now())
 			case <-compact.ClickedCh:
-				widget.update("compact", time.Now())
+				pushWidget("compact", time.Now())
 			case <-health.ClickedCh:
 				dashboardHealth = true
 				dashboardTokens = false
 				dashboardTPS = false
 				syncLivePoll()
-				widget.update("", time.Now())
+				pushWidget("full", time.Now())
 			case <-widgetDone:
 				log.Printf("desktop widget exited; tray continues without widget")
 				widget = nil
 				widgetActions, widgetDone = nil, nil
 				open.Disable()
 				tokens.Disable()
+				tps.Disable()
 				compact.Disable()
 				health.Disable()
 			case action := <-widgetActions:
@@ -279,20 +319,26 @@ func runTray() {
 					previewOpen = true
 					requestLiveSpeedRefresh()
 					syncLivePoll()
+					pushWidget("", time.Now())
 				case "preview-close":
 					previewOpen = false
 					syncLivePoll()
 				case "dashboard-open":
 					dashboardOpen = true
 					if !dashboardHealth {
-						now := time.Now()
 						requestLocalRefresh()
-						widget.update("", now)
 					}
 					syncLivePoll()
+					pushWidget("", time.Now())
 				case "dashboard-close":
 					dashboardOpen = false
 					syncLivePoll()
+				case "show-usage":
+					dashboardHealth = false
+					dashboardTokens = false
+					dashboardTPS = false
+					syncLivePoll()
+					pushWidget("full", time.Now())
 				case "health":
 					dashboardHealth = !dashboardHealth
 					if dashboardHealth {
@@ -300,13 +346,13 @@ func runTray() {
 						dashboardTPS = false
 					}
 					syncLivePoll()
-					widget.update("", time.Now())
+					pushWidget("", time.Now())
 				case "show-health":
 					dashboardHealth = true
 					dashboardTokens = false
 					dashboardTPS = false
 					syncLivePoll()
-					widget.update("", time.Now())
+					pushWidget("full", time.Now())
 				case "tokens":
 					dashboardTokens = !dashboardTokens
 					if dashboardTokens {
@@ -315,23 +361,23 @@ func runTray() {
 						requestLocalRefresh()
 					}
 					syncLivePoll()
-					widget.update("", time.Now())
+					pushWidget("", time.Now())
 				case "show-tokens":
 					dashboardTokens = true
 					dashboardHealth = false
 					dashboardTPS = false
 					requestLocalRefresh()
 					syncLivePoll()
-					widget.update("", time.Now())
+					pushWidget("full", time.Now())
 				case "month-prev":
 					if shiftTokenMonth(-1) {
 						requestLocalRefresh()
-						widget.update("", time.Now())
+						pushWidget("", time.Now())
 					}
 				case "month-next":
 					if shiftTokenMonth(1) {
 						requestLocalRefresh()
-						widget.update("", time.Now())
+						pushWidget("", time.Now())
 					}
 				case "tps":
 					dashboardTPS = !dashboardTPS
@@ -341,17 +387,17 @@ func runTray() {
 						requestLocalRefresh()
 					}
 					syncLivePoll()
-					widget.update("", time.Now())
+					pushWidget("", time.Now())
 				case "show-tps":
 					dashboardTPS = true
 					dashboardHealth = false
 					dashboardTokens = false
 					requestLocalRefresh()
 					syncLivePoll()
-					widget.update("", time.Now())
+					pushWidget("full", time.Now())
 				case "quit":
 					log.Printf("quitting: quit requested by desktop widget")
-					widget.input.Close()
+					widget.close()
 					systray.Quit()
 					return
 				}
@@ -389,18 +435,19 @@ func runTray() {
 				poll = nil
 				startRefresh(false)
 			case <-localRefreshDoneCh:
-				widget.update("", time.Now())
+				pushWidget("", time.Now())
 			case <-livePoll:
 				if interval := liveSpeedPollInterval(dashboardOpen, dashboardHealth, previewOpen); interval > 0 {
 					requestLiveSpeedRefresh()
-					livePoll = time.After(interval)
+					livePollTimer.Reset(interval)
+					livePoll = livePollTimer.C
 				} else {
 					livePoll = nil
 				}
 			case <-clock.C:
 				now := time.Now()
 				clock.Reset(updateDeepSeek(now))
-				widget.update("", now)
+				pushWidget("", now)
 			case result := <-results:
 				refreshing = false
 				now := time.Now()
@@ -416,13 +463,15 @@ func runTray() {
 				setProviderNextAttempt(checking, next)
 				saveProviderHealth()
 				applyUsage(data, result, now)
-				requestLocalRefresh()
+				if dashboardOpen || previewOpen {
+					requestLocalRefresh()
+				}
 				drawUsage(now)
 				refresh.Enable()
 				status = providerHealthSummary(now)
 				statusItem.SetTitle(status)
 				publishAlerts(evaluateAlerts(result, now))
-				widget.update("", now)
+				pushWidget("", now)
 				if manualPending {
 					manualPending = false
 					startRefresh(true)

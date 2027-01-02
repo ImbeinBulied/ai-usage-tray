@@ -42,9 +42,19 @@ def color(value):
     return f"#{value & 255:02x}{value >> 8 & 255:02x}{value >> 16 & 255:02x}"
 
 
+class XRectangle(C.Structure):
+    _fields_ = [("x", C.c_short), ("y", C.c_short),
+                ("width", C.c_ushort), ("height", C.c_ushort)]
+
+
 class X11:
     def __init__(self):
         self.lib = C.CDLL("libX11.so.6")
+        self.xext = C.CDLL("libXext.so.6")
+        self.xext.XShapeCombineRectangles.argtypes = [
+            C.c_void_p, C.c_ulong, C.c_int, C.c_int, C.c_int,
+            C.POINTER(XRectangle), C.c_int, C.c_int, C.c_int,
+        ]
         self.lib.XOpenDisplay.argtypes = [C.c_char_p]
         self.lib.XOpenDisplay.restype = C.c_void_p
         self.lib.XDefaultRootWindow.argtypes = [C.c_void_p]
@@ -132,18 +142,9 @@ class X11:
         self.shape_rectangles(window, spans)
 
     def shape_rectangles(self, window, spans, kind=0):
-        class Rectangle(C.Structure):
-            _fields_ = [("x", C.c_short), ("y", C.c_short),
-                        ("width", C.c_ushort), ("height", C.c_ushort)]
-
-        shape = C.CDLL("libXext.so.6")
-        shape.XShapeCombineRectangles.argtypes = [
-            C.c_void_p, C.c_ulong, C.c_int, C.c_int, C.c_int,
-            C.POINTER(Rectangle), C.c_int, C.c_int, C.c_int,
-        ]
-        rectangles = (Rectangle * len(spans))(*(Rectangle(*span) for span in spans))
-        shape.XShapeCombineRectangles(self.display, window, kind, 0, 0,
-                                      rectangles, len(spans), 0, 0)
+        rectangles = (XRectangle * len(spans))(*(XRectangle(*span) for span in spans))
+        self.xext.XShapeCombineRectangles(self.display, window, kind, 0, 0,
+                                          rectangles, len(spans), 0, 0)
 
     def pointer(self):
         root, child = C.c_ulong(), C.c_ulong()
@@ -181,8 +182,8 @@ class Panel:
             self.tps = self.button("TPS", 156, 44, lambda: action("tps"), False)
             self.health = self.button("Health", 204, 54, lambda: action("health"), False)
             self.refresh = self.button("Refresh", 262, 94, lambda: action("refresh"), True)
-            self.month_prev = self.button("<", 286, 24, lambda: action("month-prev"), False, 8)
-            self.month_next = self.button(">", 316, 24, lambda: action("month-next"), False, 8)
+            self.month_prev = self.button("<", 286, 24, lambda: action("month-prev"), False, 8, place=False)
+            self.month_next = self.button(">", 316, 24, lambda: action("month-next"), False, 8, place=False)
             self.window.bind("<Escape>", lambda _event: self.hide())
             self.window.bind("<F5>", lambda _event: action("refresh"))
             self.window.bind("<Map>", self.on_map)
@@ -192,14 +193,15 @@ class Panel:
             self.canvas.bind("<Leave>", lambda _event: tray.defer_preview_exit())
             self.canvas.bind("<ButtonPress>", lambda _event: self.hide())
 
-    def button(self, text, x, width, command, primary, y=541):
+    def button(self, text, x, width, command, primary, y=541, place=True):
         button = tk.Button(self.window, text=text, command=command, relief="flat", borderwidth=0,
                            highlightthickness=1, highlightbackground=RULE, highlightcolor="#9ec7f3",
                            bg=INK if primary else PAPER, fg=PAPER if primary else INK,
                            activebackground="#9ec7f3", activeforeground=PAPER,
                            disabledforeground=RULE, font=self.tray.font("", 11, 650), padx=0, pady=0)
-        px = self.tray.px
-        button.place(x=px(x), y=px(y), width=px(width), height=px(20))
+        if place:
+            px = self.tray.px
+            button.place(x=px(x), y=px(y), width=px(width), height=px(20))
         button.slot = (x, y, width)
         return button
 
@@ -307,9 +309,11 @@ class Panel:
                 canvas.create_rectangle(x, y, x + w, y + h, fill=ink, width=0, tags="drawing")
                 continue
             if cmd["Kind"] == "percent":
-                x += self.tray.font("Cambria", 30 * self.zoom, 400).measure(cmd["Text"]) + px(1)
+                num_w = self.tray.font("Cambria", 30 * self.zoom, 400).measure(cmd["Text"])
+                pct_font = self.tray.font("Cambria", 13 * self.zoom, 400)
+                pct_x = min(x + num_w + px(1), x + px(84) - pct_font.measure("%"))
                 y += px(23)
-                canvas.create_text(x, y, text="%", font=self.tray.font("Cambria", 13 * self.zoom, 400),
+                canvas.create_text(pct_x, y, text="%", font=pct_font,
                                    fill=ink, anchor="w", tags="drawing")
                 continue
             font = self.tray.font(cmd["Face"], cmd["Size"] * self.zoom, cmd["Weight"])
@@ -616,8 +620,9 @@ class Tray:
         self.hide_context_menu()
 
         items = [
-            ("Open dashboard", self.show_full),
+            ("Open dashboard", lambda: action("show-usage")),
             ("Monthly tokens", lambda: action("show-tokens")),
+            ("Model speed (TPS)", lambda: action("show-tps")),
             ("Provider health", lambda: action("show-health")),
             ("Refresh usage", lambda: action("refresh")),
             ("Reset position", self.reset_position),
@@ -705,7 +710,7 @@ class Tray:
     def watch_outside_click(self):
         if self.outside is None:
             self.buttons = self.x11.pointer()[2]
-            self.outside = self.root.after(25, self.check_outside_click)
+            self.outside = self.root.after(200, self.check_outside_click)
 
     def stop_outside_click(self):
         self.cancel("outside")
@@ -720,7 +725,7 @@ class Tray:
             return
         self.buttons = buttons
         if self.full.visible():
-            self.outside = self.root.after(25, self.check_outside_click)
+            self.outside = self.root.after(200, self.check_outside_click)
 
     def render_launcher(self):
         px = self.px
@@ -740,29 +745,32 @@ class Tray:
             self.canvas.create_oval(px(20), px(2), px(27), px(9), fill=badge, width=0, tags="launcher")
 
     def update_frame(self, frame):
-        if "Full" in frame:
+        if "Remaining" in frame or "Full" in frame:
             if frame.get("DeepSeek"):
                 self.deepseek.show_transition(frame["DeepSeek"])
-            redraw = any(frame[key] != self.frame.get(key) for key in ("Remaining", "Period", "Warning"))
-            reshape = bool(frame["Warning"]) != bool(self.frame.get("Warning"))
+            redraw = any(frame.get(key) != self.frame.get(key) for key in ("Remaining", "Period", "Warning"))
+            reshape = bool(frame.get("Warning")) != bool(self.frame.get("Warning"))
             self.frame = frame
-            self.full.commands = frame["Full"]
-            self.compact.commands = frame["Compact"]
-            self.full.tokens.configure(text="Usage" if frame.get("TokensView") else "Tokens")
-            self.full.tps.configure(text="Usage" if frame.get("TPSView") else "TPS")
-            self.full.health.configure(text="Usage" if frame.get("HealthView") else "Health")
-            self.full.refresh.configure(state="disabled" if frame["Refreshing"] else "normal",
-                                        text="Refreshing…" if frame["Refreshing"] else "Refresh")
-            if frame.get("TokensView"):
-                for button in (self.full.month_prev, self.full.month_next):
-                    x, y, w = button.slot
-                    button.place(x=self.px(x), y=self.px(y),
-                                 width=self.px(w), height=self.px(22))
-                self.full.month_prev.configure(state="normal")
-                self.full.month_next.configure(state="disabled" if frame.get("MonthOffset", 0) >= 0 else "normal")
-            else:
-                self.full.month_prev.place_forget()
-                self.full.month_next.place_forget()
+            if "Full" in frame:
+                self.full.commands = frame["Full"]
+            if "Compact" in frame:
+                self.compact.commands = frame["Compact"]
+            if "TokensView" in frame or "Full" in frame:
+                self.full.tokens.configure(text="Usage" if frame.get("TokensView") else "Tokens")
+                self.full.tps.configure(text="Usage" if frame.get("TPSView") else "TPS")
+                self.full.health.configure(text="Usage" if frame.get("HealthView") else "Health")
+                self.full.refresh.configure(state="disabled" if frame.get("Refreshing") else "normal",
+                                            text="Refreshing…" if frame.get("Refreshing") else "Refresh")
+                if frame.get("TokensView"):
+                    for button in (self.full.month_prev, self.full.month_next):
+                        x, y, w = button.slot
+                        button.place(x=self.px(x), y=self.px(y),
+                                     width=self.px(w), height=self.px(22))
+                    self.full.month_prev.configure(state="normal")
+                    self.full.month_next.configure(state="disabled" if frame.get("MonthOffset", 0) >= 0 else "normal")
+                else:
+                    self.full.month_prev.place_forget()
+                    self.full.month_next.place_forget()
             for panel in (self.full, self.compact):
                 if panel.visible():
                     panel.render()
@@ -771,7 +779,7 @@ class Tray:
             if reshape:
                 window = self.x11.frame_window(self.root)
                 if window and window != self.x11.root:
-                    self.x11.shape(window, self.size, bool(frame["Warning"]))
+                    self.x11.shape(window, self.size, bool(frame.get("Warning")))
                     self.x11.lib.XSync(self.x11.display, 0)
         if frame.get("View") == "full":
             self.show_full()
@@ -780,6 +788,18 @@ class Tray:
             self.full.hide(animate=False)
             self.compact.show()
             self.tray_preview = self.root.after(5000, self.compact.hide)
+
+
+def handle_frame_line(tray, line):
+    if not line.strip():
+        return
+    try:
+        frame = json.loads(line)
+        if not isinstance(frame, dict):
+            raise ValueError(f"expected JSON object, got {type(frame).__name__}")
+        tray.update_frame(frame)
+    except Exception as exc:
+        print(f"AI Usage Tray widget: ignoring malformed frame: {exc}", file=sys.stderr, flush=True)
 
 
 def main():
@@ -795,8 +815,9 @@ def main():
             return
         pending.extend(chunk)
         while (end := pending.find(b"\n")) >= 0:
-            tray.update_frame(json.loads(pending[:end]))
+            line = bytes(pending[:end])
             del pending[:end + 1]
+            handle_frame_line(tray, line)
 
     root.createfilehandler(0, tk.READABLE, read)
     try:

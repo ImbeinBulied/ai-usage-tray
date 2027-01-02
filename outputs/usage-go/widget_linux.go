@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -63,12 +64,123 @@ func (d painter) percentSign(number string, x, y int, c color) {
 	*d.commands = append(*d.commands, drawCommand{Kind: "percent", Text: number, X: x, Y: y, Color: c})
 }
 
+type widgetFrame struct {
+	View        string              `json:"View,omitempty"`
+	Full        []drawCommand       `json:"Full,omitempty"`
+	Compact     []drawCommand       `json:"Compact,omitempty"`
+	Remaining   float64             `json:"Remaining"`
+	Period      string              `json:"Period"`
+	Warning     string              `json:"Warning"`
+	Refreshing  bool                `json:"Refreshing"`
+	HealthView  bool                `json:"HealthView"`
+	TokensView  bool                `json:"TokensView"`
+	TPSView     bool                `json:"TPSView"`
+	MonthOffset int                 `json:"MonthOffset"`
+	DeepSeek    *deepSeekTransition `json:"DeepSeek,omitempty"`
+}
+
 type desktopWidget struct {
-	input         io.WriteCloser
-	enc           *json.Encoder
-	actions       chan string
-	done          chan struct{}
-	full, compact []drawCommand
+	input      io.WriteCloser
+	actions    chan string
+	done       chan struct{}
+	writerDone chan struct{}
+
+	mu         sync.Mutex
+	pending    widgetFrame
+	hasPending bool
+	closed     bool
+	notify     chan struct{}
+}
+
+func newDesktopWidget(in io.WriteCloser, actions chan string, done chan struct{}) *desktopWidget {
+	w := &desktopWidget{
+		input:      in,
+		actions:    actions,
+		done:       done,
+		writerDone: make(chan struct{}),
+		notify:     make(chan struct{}, 1),
+	}
+	go w.writeLoop()
+	return w
+}
+
+func (w *desktopWidget) writeLoop() {
+	defer close(w.writerDone)
+	enc := json.NewEncoder(w.input)
+	for {
+		<-w.notify
+		for {
+			w.mu.Lock()
+			if w.closed {
+				w.mu.Unlock()
+				return
+			}
+			if !w.hasPending {
+				w.mu.Unlock()
+				break
+			}
+			frame := w.pending
+			w.pending = widgetFrame{}
+			w.hasPending = false
+			w.mu.Unlock()
+
+			if err := enc.Encode(frame); err != nil {
+				return
+			}
+		}
+	}
+}
+
+func (w *desktopWidget) send(frame widgetFrame) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return
+	}
+	if w.hasPending {
+		// Coalesce while preserving any queued View/panel/DeepSeek payloads
+		// that a subsequent launcher-only update does not carry.
+		if frame.View == "" && w.pending.View != "" {
+			frame.View = w.pending.View
+		}
+		if len(frame.Full) == 0 && len(w.pending.Full) > 0 {
+			frame.Full = w.pending.Full
+		}
+		if len(frame.Compact) == 0 && len(w.pending.Compact) > 0 {
+			frame.Compact = w.pending.Compact
+		}
+		if frame.DeepSeek == nil && w.pending.DeepSeek != nil {
+			frame.DeepSeek = w.pending.DeepSeek
+		}
+	}
+	w.pending = frame
+	w.hasPending = true
+	w.mu.Unlock()
+	select {
+	case w.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (w *desktopWidget) close() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return
+	}
+	w.closed = true
+	w.mu.Unlock()
+	select {
+	case w.notify <- struct{}{}:
+	default:
+	}
+	_ = w.input.Close()
 }
 
 func startDesktopWidget() (*desktopWidget, error) {
@@ -90,7 +202,7 @@ func startDesktopWidget() (*desktopWidget, error) {
 		out.Close()
 		return nil, err
 	}
-	w := &desktopWidget{input: in, enc: json.NewEncoder(in), actions: make(chan string, 16), done: make(chan struct{})}
+	w := newDesktopWidget(in, make(chan string, 16), make(chan struct{}))
 	go func() {
 		scanner := bufio.NewScanner(out)
 		for scanner.Scan() {
@@ -102,6 +214,7 @@ func startDesktopWidget() (*desktopWidget, error) {
 		if err := cmd.Wait(); err != nil {
 			log.Printf("desktop widget: %v", err)
 		}
+		w.close()
 		close(w.done)
 	}()
 	return w, nil
@@ -122,29 +235,35 @@ func upcomingDeepSeekTransition(now time.Time) *deepSeekTransition {
 	return &deepSeekTransition{boundary.Unix(), upcoming, deepCountdown(boundary, after)}
 }
 
-func (w *desktopWidget) update(view string, now time.Time) {
+func buildWidgetFrame(view string, now time.Time, dashboardVisible, previewVisible bool) widgetFrame {
+	frame := widgetFrame{
+		View:        view,
+		Remaining:   data["Codex/Weekly"].Left,
+		Period:      period,
+		Warning:     alertPeriod,
+		Refreshing:  refreshing,
+		HealthView:  dashboardHealth,
+		TokensView:  dashboardTokens,
+		TPSView:     dashboardTPS,
+		MonthOffset: int(tokenMonthOffset.Load()),
+		DeepSeek:    upcomingDeepSeekTransition(now),
+	}
+	if dashboardVisible || view == "full" {
+		full := make([]drawCommand, 0, 128)
+		paintDashboard(painter{&full}, now, false)
+		frame.Full = full
+	}
+	if previewVisible || view == "compact" {
+		compact := make([]drawCommand, 0, 64)
+		paintHover(painter{&compact}, now)
+		frame.Compact = compact
+	}
+	return frame
+}
+
+func (w *desktopWidget) update(view string, now time.Time, dashboardVisible, previewVisible bool) {
 	if w == nil {
 		return
 	}
-	if view != "" {
-		_ = w.enc.Encode(struct{ View string }{view})
-		return
-	}
-	w.full = w.full[:0]
-	w.compact = w.compact[:0]
-	paintDashboard(painter{&w.full}, now, false)
-	paintHover(painter{&w.compact}, now)
-	_ = w.enc.Encode(struct {
-		Full, Compact   []drawCommand
-		Remaining       float64
-		Period, Warning string
-		Refreshing      bool
-		HealthView      bool
-		TokensView      bool
-		TPSView         bool
-		MonthOffset     int
-		DeepSeek        *deepSeekTransition
-	}{
-		w.full, w.compact, data["Codex/Weekly"].Left, period, alertPeriod, refreshing, dashboardHealth, dashboardTokens, dashboardTPS, int(tokenMonthOffset.Load()), upcomingDeepSeekTransition(now),
-	})
+	w.send(buildWidgetFrame(view, now, dashboardVisible, previewVisible))
 }

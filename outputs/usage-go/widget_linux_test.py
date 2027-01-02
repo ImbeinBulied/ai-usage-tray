@@ -1,8 +1,10 @@
+import io
 import tempfile
 import time
 import tkinter as tk
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import call, patch
 
 import widget_linux as widget
@@ -242,6 +244,74 @@ class HoverTest(unittest.TestCase):
         labels = [child.cget("text") for child in self.tray.full.window.winfo_children()
                   if isinstance(child, tk.Button)]
         self.assertNotIn("Hide", labels)
+
+    def test_month_buttons_not_placed_before_first_frame(self):
+        self.assertEqual(self.tray.full.month_prev.winfo_manager(), "")
+        self.assertEqual(self.tray.full.month_next.winfo_manager(), "")
+
+    def test_outside_click_poll_uses_200ms_interval(self):
+        self.tray.motion = 0
+        self.tray.stop_outside_click()
+        with patch.object(self.tray.root, "after", return_value="after-id") as mock_after:
+            self.tray.watch_outside_click()
+            mock_after.assert_called_once_with(200, self.tray.check_outside_click)
+        self.tray.outside = None
+
+    def test_x11_caches_libxext(self):
+        self.assertIsNotNone(self.tray.x11.xext)
+        with patch.object(widget.C, "CDLL") as mock_cdll:
+            window = self.tray.x11.frame_window(self.tray.root)
+            if window and window != self.tray.x11.root:
+                self.tray.x11.shape_rectangles(window, [(0, 0, 10, 10)])
+            mock_cdll.assert_not_called()
+
+    def test_malformed_frame_line_logged_without_crashing(self):
+        buf = io.StringIO()
+        with patch.object(widget.sys, "stderr", buf):
+            widget.handle_frame_line(self.tray, b"{not valid json")
+            widget.handle_frame_line(self.tray, b"[1, 2, 3]")
+            widget.handle_frame_line(self.tray, b'{"Remaining": "bad-type"}')
+        self.assertIn("ignoring malformed frame", buf.getvalue())
+
+    def test_launcher_only_frame_updates_launcher_without_panel_commands(self):
+        sentinel = [{"Kind": "fill", "X": 0, "Y": 0, "W": 10, "H": 10, "Color": 0}]
+        self.tray.full.commands = sentinel
+        self.tray.update_frame({
+            "Remaining": 75,
+            "Period": "Peak",
+            "Warning": "",
+            "Refreshing": False,
+        })
+        self.assertEqual(self.tray.frame["Remaining"], 75)
+        self.assertEqual(self.tray.full.commands, sentinel)
+
+    def test_context_menu_includes_tps_and_routes_actions(self):
+        event = SimpleNamespace(x_root=100, y_root=100)
+        self.tray.context_menu(event)
+        menu = self.tray._context_menu
+        self.assertIsNotNone(menu)
+        buttons = {}
+        for frame in menu.winfo_children():
+            for child in frame.winfo_children():
+                if isinstance(child, tk.Button):
+                    buttons[child.cget("text")] = child
+        for label in ("Open dashboard", "Monthly tokens", "Model speed (TPS)", "Provider health"):
+            self.assertIn(label, buttons)
+        with patch.object(widget, "action") as mock_action:
+            buttons["Model speed (TPS)"].invoke()
+            self.tray.context_menu(event)
+            open_btn = next(
+                child
+                for frame in self.tray._context_menu.winfo_children()
+                for child in frame.winfo_children()
+                if isinstance(child, tk.Button) and child.cget("text") == "Open dashboard"
+            )
+            open_btn.invoke()
+            self.assertEqual(mock_action.call_args_list, [
+                call("show-tps"),
+                call("show-usage"),
+            ])
+        self.tray.hide_context_menu()
 
 
 if __name__ == "__main__":

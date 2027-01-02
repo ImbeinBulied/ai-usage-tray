@@ -108,12 +108,17 @@ func (d painter) meter(q quota, ok bool, x, y, ww, hh int, c, bg, mark color, no
 		d.fill(at, y-2, 2, hh+4, mark)
 	}
 }
-func (d painter) button(name string, x, y, ww, hh int, primary bool) {
-	bg, fg := paper, ink
-	if primary {
+func (d painter) button(name string, x, y, ww, hh int, primary, disabled bool) {
+	border, bg, fg := rule, paper, ink
+	switch {
+	case disabled && primary:
+		border, bg, fg = rule, track, dimColor()
+	case disabled:
+		border, bg, fg = track, paper, dimColor()
+	case primary:
 		bg, fg = ink, paper
 	}
-	d.fill(x, y, ww, hh, rule)
+	d.fill(x, y, ww, hh, border)
 	d.fill(x+1, y+1, ww-2, hh-2, bg)
 	d.label(name, x+4, y, ww-8, hh, 11, 600, fg, 1)
 }
@@ -182,20 +187,6 @@ var otherGroups = []quotaGroup{
 	{"Codex", "Codex/", []string{"5h"}},
 	{"OpenCode Go", "OpenCode Go/", []string{"5h", "Weekly"}},
 	{"Antigravity", "Antigravity/", []string{"Gemini/5h", "Claude & GPT/5h", "Claude & GPT/Weekly"}},
-}
-var hoverGroups = []quotaGroup{
-	{"Codex", "Codex/", []string{"5h", "Weekly"}},
-	{"OpenCode Go", "OpenCode Go/", []string{"5h", "Weekly", "Monthly"}},
-	{"Antigravity Gemini", "Antigravity/Gemini/", []string{"5h", "Weekly"}},
-}
-
-func activeFocus(k string) bool {
-	for _, c := range columns {
-		if c.Key == k {
-			return true
-		}
-	}
-	return false
 }
 
 // Pace verdict colors, uniform across providers:
@@ -296,9 +287,13 @@ func paintPriorityMatrix(d painter, now time.Time) {
 		if ok {
 			number = percentText(q.Left)
 		}
-		d.text(number, x, 83, colW, 38, 30, 400, "Cambria", accent, 0)
-		if ok {
-			d.percentSign(number, x, 83, accent)
+		if ok && len(number) >= 5 {
+			d.text(number+"%", x, 83, colW, 38, 24, 400, "Cambria", accent, 0)
+		} else {
+			d.text(number, x, 83, colW, 38, 30, 400, "Cambria", accent, 0)
+			if ok {
+				d.percentSign(number, x, 83, accent)
+			}
 		}
 		d.meter(q, ok, x, 123, colW, 7, accent, track, ink, now)
 		d.label(leftText, x, 145, colW, 20, 15, 700, ink, 0)
@@ -335,7 +330,7 @@ func t3SnapshotLabel() string {
 // instance is running on, so a glance at the header identifies the machine
 // behind the readings. The label is a build-time constant per platform.
 func paintOSBadge(d painter) {
-	const x, y, w, h = 132, 14, 48, 15
+	const x, y, w, h = 133, 14, 46, 15
 	d.fill(x-1, y-1, w+2, h+2, rule)
 	d.fill(x, y, w, h, track)
 	d.label(osBadgeLabel, x, y, w, h, 8, 700, dimColor(), 1)
@@ -358,10 +353,10 @@ func paintDashboard(d painter, now time.Time, drawButtons bool) {
 	}
 	d.fill(0, 0, width, height, rule)
 	d.fill(1, 1, width-2, height-2, paper)
-	d.text("Usage limits", 14, 9, 135, 25, 20, 700, "Cambria", ink, 0)
+	d.text("Usage limits", 14, 9, 116, 25, 20, 700, "Cambria", ink, 0)
 	paintOSBadge(d)
 
-	d.label(statusDeep(), 152, 10, width-166, 24, 11, 600, deepSeekInk(), 2)
+	d.label(statusDeep(), 183, 10, width-197, 24, 10, 600, deepSeekInk(), 2)
 	d.line(14, 40, width-28, 2, ink)
 	paintPriorityMatrix(d, now)
 	d.line(14, 240, width-28, 1, rule)
@@ -379,10 +374,10 @@ func paintDashboardFooter(d painter, now time.Time, drawButtons bool) {
 	}
 	switch {
 	case snapshot == "" || refreshing:
-		d.label(summary, 14, actionY-1, 137, 21, 11, 400, muted, 0)
+		d.label(summary, 14, actionY-1, 82, 21, 11, 400, muted, 0)
 	default:
-		d.label(summary, 14, actionY-5, 137, 13, 10, 400, muted, 0)
-		d.label("T3 "+strings.TrimPrefix(snapshot, "T3 as of "), 14, actionY+8, 137, 13, 10, 400, muted, 0)
+		d.label(summary, 14, actionY-5, 82, 13, 10, 400, muted, 0)
+		d.label("T3 "+strings.TrimPrefix(snapshot, "T3 as of "), 14, actionY+8, 82, 13, 10, 400, muted, 0)
 	}
 	paintDashboardButtons(d, drawButtons)
 }
@@ -412,12 +407,31 @@ func healthBadgeColors(h providerHealth) (string, color, color) {
 	}
 }
 
+func wrapTwoLines(s string, maxRunes int) (string, string) {
+	s = strings.Join(strings.Fields(s), " ")
+	runes := []rune(s)
+	if len(runes) <= maxRunes || maxRunes <= 0 {
+		return s, ""
+	}
+	split := -1
+	for i := maxRunes; i > 0; i-- {
+		if runes[i] == ' ' {
+			split = i
+			break
+		}
+	}
+	if split > 0 {
+		return strings.TrimSpace(string(runes[:split])), strings.TrimSpace(string(runes[split+1:]))
+	}
+	return string(runes[:maxRunes]), string(runes[maxRunes:])
+}
+
 func paintHealthPanel(d painter, now time.Time, drawButtons bool) {
 	d.fill(0, 0, width, height, rule)
 	d.fill(1, 1, width-2, height-2, paper)
 	dim := dimColor()
-	d.text("Provider health", 14, 9, 200, 25, 20, 700, "Cambria", ink, 0)
-	d.label("Live checks, snapshots, and retries", 14, 33, width-28, 14, 9, 400, dim, 0)
+	d.text("Provider health", 14, 9, 200, 24, 20, 700, "Cambria", ink, 0)
+	d.label("Live checks, snapshots, and retries", 14, 34, width-28, 14, 9, 400, dim, 0)
 	d.line(14, 50, width-28, 2, ink)
 
 	// Elevated summary hero band matching Main & Tokens.
@@ -504,7 +518,11 @@ func paintHealthPanel(d painter, now time.Time, drawButtons bool) {
 			resultColor = over
 		}
 		d.label("LATEST RESULT", 14, y+68, 100, 12, 8, 700, dim, 0)
-		d.label(result, 14, y+82, width-28, 28, 10, 400, resultColor, 0)
+		line1, line2 := wrapTwoLines(result, 58)
+		d.label(line1, 14, y+82, width-28, 14, 10, 400, resultColor, 0)
+		if line2 != "" {
+			d.label(line2, 14, y+96, width-28, 14, 10, 400, resultColor, 0)
+		}
 
 		if i < len(providers)-1 {
 			d.line(14, y+122, width-28, 1, rule)
@@ -517,7 +535,7 @@ func paintHealthPanel(d painter, now time.Time, drawButtons bool) {
 	if refreshing {
 		footer = "Checking…"
 	}
-	d.label(footer, 14, actionY-1, 137, 21, 10, 400, muted, 0)
+	d.label(footer, 14, actionY-1, 82, 21, 10, 400, muted, 0)
 	paintDashboardButtons(d, drawButtons)
 }
 
@@ -633,7 +651,7 @@ func paintTokensPanel(d painter, now time.Time, drawButtons bool) {
 	d.fill(0, 0, width, height, rule)
 	d.fill(1, 1, width-2, height-2, paper)
 	dim := dimColor()
-	d.text("Monthly tokens", 14, 9, 200, 25, 20, 700, "Cambria", ink, 0)
+	d.text("Monthly tokens", 14, 9, 200, 24, 20, 700, "Cambria", ink, 0)
 	subtitle := "Token usage by provider and model"
 	if monthlyTokens.Available {
 		subtitle = monthlyTokens.Month.Format("Jan 2006") + " · local T3 usage cache"
@@ -641,11 +659,11 @@ func paintTokensPanel(d painter, now time.Time, drawButtons bool) {
 			subtitle += " · scan " + monthlyTokens.ReadAt.Local().Format("15:04")
 		}
 	}
-	d.label(subtitle, 14, 33, width-28, 14, 9, 400, dim, 0)
+	d.label(subtitle, 14, 34, width-28, 14, 9, 400, dim, 0)
 	d.line(14, 50, width-28, 2, ink)
 	if drawButtons {
-		d.button("<", width-84, 8, 24, 22, false)
-		d.button(">", width-54, 8, 24, 22, false)
+		d.button("<", width-84, 8, 24, 22, false, false)
+		d.button(">", width-54, 8, 24, 22, false, tokenMonthOffset.Load() >= 0)
 	}
 
 	if !monthlyTokens.Available {
@@ -876,33 +894,6 @@ func paintTokensPanel(d painter, now time.Time, drawButtons bool) {
 	paintDashboardButtons(d, drawButtons)
 }
 
-type tokenPanelRow struct {
-	Provider string
-	Name     string
-	Tokens   int64
-	Header   bool
-}
-
-func tokenPanelRows() []tokenPanelRow {
-	rows := make([]tokenPanelRow, 0)
-	for _, provider := range monthlyTokens.Providers {
-		rows = append(rows, tokenPanelRow{
-			Provider: provider.Provider,
-			Name:     tokenProviderName(provider.Provider),
-			Tokens:   provider.Tokens,
-			Header:   true,
-		})
-		for _, model := range provider.Models {
-			rows = append(rows, tokenPanelRow{
-				Provider: provider.Provider,
-				Name:     modelDisplayName(model.Model),
-				Tokens:   model.Tokens,
-			})
-		}
-	}
-	return rows
-}
-
 func tokenModelCount() int {
 	total := 0
 	for _, provider := range monthlyTokens.Providers {
@@ -932,12 +923,12 @@ func paintTPSPanel(d painter, now time.Time, drawButtons bool) {
 	d.fill(0, 0, width, height, rule)
 	d.fill(1, 1, width-2, height-2, paper)
 	dim := dimColor()
-	d.text("Model speed", 14, 9, 200, 25, 20, 700, "Cambria", ink, 0)
+	d.text("Model speed", 14, 9, 200, 24, 20, 700, "Cambria", ink, 0)
 	subtitle := "Live tok/s · rolling 20 turns · OpenCode / Codex / T3"
 	if liveTPS.Available && !liveTPS.UpdatedAt.IsZero() {
 		subtitle = fmt.Sprintf("Live tok/s · %s auto · scan %s", liveTPSRefreshInterval, liveTPS.UpdatedAt.Local().Format("15:04:05"))
 	}
-	d.label(subtitle, 14, 33, width-28, 14, 9, 400, dim, 0)
+	d.label(subtitle, 14, 34, width-28, 14, 9, 400, dim, 0)
 	d.line(14, 50, width-28, 2, ink)
 
 	if !liveTPS.Available || len(liveTPS.Models) == 0 {
@@ -1083,14 +1074,14 @@ func paintDashboardButtons(d painter, drawButtons bool) {
 	if dashboardHealth {
 		health = "Usage"
 	}
-	d.button(tokens, 100, actionY, 52, 20, false)
-	d.button(tps, 156, actionY, 44, 20, false)
-	d.button(health, 204, actionY, 54, 20, false)
+	d.button(tokens, 100, actionY, 52, 20, false, false)
+	d.button(tps, 156, actionY, 44, 20, false, false)
+	d.button(health, 204, actionY, 54, 20, false, false)
 	refresh := "Refresh"
 	if refreshing {
 		refresh = "Refreshing…"
 	}
-	d.button(refresh, 262, actionY, 94, 20, true)
+	d.button(refresh, 262, actionY, 94, 20, true, refreshing)
 }
 
 func healthTime(value time.Time) string {
@@ -1234,8 +1225,13 @@ func paintOthers(d painter, now time.Time) {
 		}
 	}
 
+	const (
+		othersTopY    = 248
+		othersBottomY = 486
+		moreLineH     = 16
+	)
 	dim := dimColor()
-	y := 248
+	y := othersTopY
 	todayRowH, laterRowH := 31, 27
 	if len(rows) > 6 {
 		todayRowH, laterRowH = 27, 24
@@ -1254,6 +1250,39 @@ func paintOthers(d painter, now time.Time) {
 		fitH := max(18, (484-y-headerH)/len(rows))
 		todayRowH, laterRowH = min(27, fitH), min(24, fitH)
 	}
+	totalHeight := func(nSoon, nLater int) int {
+		h := 0
+		if nSoon > 0 {
+			h += 17 + nSoon*todayRowH
+		}
+		if nLater > 0 {
+			if nSoon > 0 {
+				h += 12
+			}
+			h += 17 + nLater*laterRowH
+		}
+		return h
+	}
+	maxSoon, maxLater := len(soon), len(later)
+	if y+totalHeight(maxSoon, maxLater) > othersBottomY {
+		budget := othersBottomY - moreLineH - y
+		maxSoon, maxLater = 0, 0
+		if len(soon) > 0 && budget >= 17+todayRowH {
+			maxSoon = min(len(soon), (budget-17)/todayRowH)
+			budget -= 17 + maxSoon*todayRowH
+		}
+		if maxSoon == len(soon) && len(later) > 0 {
+			gap := 0
+			if maxSoon > 0 {
+				gap = 12
+			}
+			if budget >= gap+17+laterRowH {
+				maxLater = min(len(later), (budget-gap-17)/laterRowH)
+			}
+		}
+	}
+	hidden := (len(soon) - maxSoon) + (len(later) - maxLater)
+
 	drawRows := func(label string, bucket []otherRow, clockTime bool) {
 		if len(bucket) == 0 {
 			return
@@ -1279,29 +1308,36 @@ func paintOthers(d painter, now time.Time) {
 			}
 			midY := y + rowH/2
 			if clockTime {
+				textH := min(20, rowH)
+				textY := midY - textH/2
 				clockColor, clockWeight := dim, 400
 				if !row.reset.IsZero() {
 					clockColor, clockWeight = ink, 600
 				}
-				d.label(clock, 14, midY-10, 56, 20, 11, clockWeight, clockColor, 0)
-				d.label(row.name, 76, midY-10, 144, 20, 11, 400, ink, 0)
+				d.label(clock, 14, textY, 56, textH, 11, clockWeight, clockColor, 0)
+				d.label(row.name, 76, textY, 144, textH, 11, 400, ink, 0)
 				d.plainMeter(q, ok, 224, midY-3, 86, 6, muted, track)
-				d.label(percent(q, ok), width-56, midY-10, 42, 20, 12, 650, ink, 2)
+				d.label(percent(q, ok), width-56, textY, 42, textH, 12, 650, ink, 2)
 			} else {
-				d.label(clock, 14, midY-9, 56, 18, 10, 400, dim, 0)
-				d.label(row.name, 76, midY-9, 144, 18, 10, 400, muted, 0)
+				textH := min(18, rowH)
+				textY := midY - textH/2
+				d.label(clock, 14, textY, 56, textH, 10, 400, dim, 0)
+				d.label(row.name, 76, textY, 144, textH, 10, 400, muted, 0)
 				d.plainMeter(q, ok, 224, midY-2, 86, 4, dim, track)
-				d.label(percent(q, ok), width-56, midY-9, 42, 18, 10, 400, muted, 2)
+				d.label(percent(q, ok), width-56, textY, 42, textH, 10, 400, muted, 2)
 			}
 			y += rowH
 		}
 	}
-	drawRows("NEXT RESETS", soon, true)
-	if len(later) > 0 {
-		if len(soon) > 0 {
+	drawRows("NEXT RESETS", soon[:maxSoon], true)
+	if maxLater > 0 {
+		if maxSoon > 0 {
 			y += 12
 		}
-		drawRows("LATER", later, false)
+		drawRows("LATER", later[:maxLater], false)
+	}
+	if hidden > 0 {
+		d.label(fmt.Sprintf("+%d more", hidden), 14, y+2, width-28, 14, 9, 400, dim, 0)
 	}
 }
 func paintHover(d painter, now time.Time) {
