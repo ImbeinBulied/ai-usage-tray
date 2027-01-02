@@ -52,6 +52,22 @@ func (t tokenUsageTotals) inputTotal() int64 {
 	return t.UncachedInputTokens + t.CachedInputTokens + t.CacheCreationTokens
 }
 
+func (t tokenUsageTotals) inputTotals() tokenUsageTotals {
+	return tokenUsageTotals{
+		UncachedInputTokens: t.UncachedInputTokens,
+		CachedInputTokens:   t.CachedInputTokens,
+		CacheCreationTokens: t.CacheCreationTokens,
+	}
+}
+
+func (t *tokenUsageTotals) add(o tokenUsageTotals) {
+	t.UncachedInputTokens += o.UncachedInputTokens
+	t.CachedInputTokens += o.CachedInputTokens
+	t.CacheCreationTokens += o.CacheCreationTokens
+	t.OutputTokens += o.OutputTokens
+	t.ReasoningTokens += o.ReasoningTokens
+}
+
 type tokenModelUsage struct {
 	Model  string
 	Tokens int64
@@ -158,14 +174,17 @@ func pickMonthlySummary(entries []tokenUsageEntry, monthStart time.Time) tokenUs
 	return best
 }
 
-// localTokenDeltas holds the day → model → tokens deltas from the four
-// local providers for one scan boundary.
+// localTokenDeltas holds the day → model → token breakdown deltas from the
+// three local providers that overlap with T3's usage cache for one scan
+// boundary. Standalone agy CLI conversation DBs are never in T3's cache and
+// are scanned once across the full month.
 type localTokenDeltas struct {
-	codex       map[string]map[string]int64
-	codexOK     bool
-	openCode    map[string]map[string]int64
-	antigravity map[string]map[string]int64
-	cli         map[string]map[string]int64
+	codex         map[string]map[string]tokenUsageTotals
+	codexOK       bool
+	openCode      map[string]map[string]tokenUsageTotals
+	openCodeOK    bool
+	antigravity   map[string]map[string]tokenUsageTotals
+	antigravityOK bool
 }
 
 // scanLocalTokenDeltas scans the independent local records for one `after`
@@ -175,22 +194,18 @@ type localTokenDeltas struct {
 func scanLocalTokenDeltas(monthStart, monthEnd time.Time, after time.Time, location *time.Location) localTokenDeltas {
 	var out localTokenDeltas
 	var wg sync.WaitGroup
-	wg.Add(4)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		out.codex, out.codexOK = scanCodexSessionTokens(codexSessionsDir(), monthStart, after)
 	}()
 	go func() {
 		defer wg.Done()
-		out.openCode = scanOpenCodeTokenDelta(openCodeDBFile(), monthStart, monthEnd, after, location)
+		out.openCode, out.openCodeOK = scanOpenCodeTokenDelta(openCodeDBFile(), monthStart, monthEnd, after, location)
 	}()
 	go func() {
 		defer wg.Done()
-		out.antigravity = scanAntigravityTokenDelta(t3StateDBFile(), monthStart, monthEnd, after, location)
-	}()
-	go func() {
-		defer wg.Done()
-		out.cli = scanAntigravityCLITokenDelta(antigravityCLIConversationsDir(), monthStart, monthEnd, after, location)
+		out.antigravity, out.antigravityOK = scanAntigravityTokenDelta(t3StateDBFile(), monthStart, monthEnd, after, location)
 	}()
 	wg.Wait()
 	return out
@@ -199,23 +214,25 @@ func scanLocalTokenDeltas(monthStart, monthEnd time.Time, after time.Time, locat
 // mergeTokenDeltas folds one provider's delta into extra, optionally limited
 // to days strictly before beforeDay (empty means all days). It reports
 // whether anything was added.
-func mergeTokenDeltas(extra map[string]map[string]map[string]int64, provider string, delta map[string]map[string]int64, beforeDay string) bool {
+func mergeTokenDeltas(extra map[string]map[string]map[string]tokenUsageTotals, provider string, delta map[string]map[string]tokenUsageTotals, beforeDay string) bool {
 	added := false
 	for day, models := range delta {
 		if beforeDay != "" && day >= beforeDay {
 			continue
 		}
 		for model, tokens := range models {
-			if model == "" || tokens <= 0 {
+			if model == "" || tokens.total() <= 0 {
 				continue
 			}
 			if extra[provider] == nil {
-				extra[provider] = map[string]map[string]int64{}
+				extra[provider] = map[string]map[string]tokenUsageTotals{}
 			}
 			if extra[provider][day] == nil {
-				extra[provider][day] = map[string]int64{}
+				extra[provider][day] = map[string]tokenUsageTotals{}
 			}
-			extra[provider][day][model] += tokens
+			cur := extra[provider][day][model]
+			cur.add(tokens)
+			extra[provider][day][model] = cur
 			added = true
 		}
 	}
@@ -258,8 +275,26 @@ func loadMonthlyTokensForMonth(now time.Time, offset int) {
 	monthEnd := month.AddDate(0, 1, 0)
 	baselineStart := latest.SinceDay
 	prefixMissing := !hasCache || (baselineStart != "" && baselineStart > monthKey)
-	extra := map[string]map[string]map[string]int64{}
+	extra := map[string]map[string]map[string]tokenUsageTotals{}
 	scanned := false
+	hasLocalSource := false
+
+	// T3's usage-summary-cache-v1.json never includes standalone agy CLI
+	// conversation DBs, so always scan them across the full month once.
+	var cliDelta map[string]map[string]tokenUsageTotals
+	var cliOK bool
+	var cliWG sync.WaitGroup
+	cliWG.Add(1)
+	go func() {
+		defer cliWG.Done()
+		cliDir := antigravityCLIConversationsDir()
+		if cliDir != "" {
+			if _, err := os.Stat(cliDir); err == nil {
+				cliOK = true
+			}
+		}
+		cliDelta = scanAntigravityCLITokenDelta(cliDir, month, monthEnd, time.Time{}, location)
+	}()
 
 	if prefixMissing {
 		prefixAfter := month
@@ -267,6 +302,9 @@ func loadMonthlyTokensForMonth(now time.Time, offset int) {
 			prefixAfter = time.Time{}
 		}
 		d := scanLocalTokenDeltas(month, monthEnd, prefixAfter, location)
+		if d.codexOK || d.openCodeOK || d.antigravityOK {
+			hasLocalSource = true
+		}
 		limit := ""
 		if hasCache {
 			limit = baselineStart
@@ -274,33 +312,44 @@ func loadMonthlyTokensForMonth(now time.Time, offset int) {
 		if d.codexOK && mergeTokenDeltas(extra, "codex", d.codex, limit) {
 			scanned = true
 		}
-		if mergeTokenDeltas(extra, "opencode", d.openCode, limit) {
+		if d.openCodeOK && mergeTokenDeltas(extra, "opencode", d.openCode, limit) {
 			scanned = true
 		}
-		if mergeTokenDeltas(extra, "antigravity", d.antigravity, limit) {
-			scanned = true
-		}
-		if mergeTokenDeltas(extra, "antigravity", d.cli, limit) {
+		if d.antigravityOK && mergeTokenDeltas(extra, "antigravity", d.antigravity, limit) {
 			scanned = true
 		}
 	}
 
 	if hasCache {
 		d := scanLocalTokenDeltas(month, monthEnd, latest.ReadAt, location)
+		if d.codexOK || d.openCodeOK || d.antigravityOK {
+			hasLocalSource = true
+		}
 		if d.codexOK && mergeTokenDeltas(extra, "codex", d.codex, "") {
 			scanned = true
 		}
-		if mergeTokenDeltas(extra, "opencode", d.openCode, "") {
+		if d.openCodeOK && mergeTokenDeltas(extra, "opencode", d.openCode, "") {
 			scanned = true
 		}
-		if mergeTokenDeltas(extra, "antigravity", d.antigravity, "") {
-			scanned = true
-		}
-		if mergeTokenDeltas(extra, "antigravity", d.cli, "") {
+		if d.antigravityOK && mergeTokenDeltas(extra, "antigravity", d.antigravity, "") {
 			scanned = true
 		}
 	}
+
+	cliWG.Wait()
+	if cliOK {
+		hasLocalSource = true
+	}
+	if mergeTokenDeltas(extra, "antigravity", cliDelta, "") {
+		scanned = true
+	}
+
 	if !hasCache && !scanned {
+		empty := aggregateMonthlyTokens(tokenUsageSummary{}, nil, month)
+		if offset == 0 && !hasLocalSource {
+			empty.Available = false
+		}
+		storeMonthlyTokens(empty)
 		return
 	}
 	if scanned {
@@ -351,37 +400,21 @@ func codexLogDirs(primary string) []string {
 	if err != nil {
 		return dirs
 	}
-	var settings struct {
-		ProviderInstances map[string]struct {
-			Driver string
-			Config struct{ HomePath string }
-		}
-	}
-	data, err := os.ReadFile(filepath.Join(home, ".t3", "userdata", "settings.json"))
-	if err == nil && json.Unmarshal(data, &settings) == nil {
-		for _, provider := range settings.ProviderInstances {
-			path := strings.TrimSpace(provider.Config.HomePath)
-			if provider.Driver != "codex" || path == "" {
-				continue
-			}
-			if strings.HasPrefix(path, "~/") {
-				path = filepath.Join(home, path[2:])
-			}
-			if filepath.IsAbs(path) {
-				add(filepath.Join(path, "sessions"))
-			}
-		}
+	for _, dir := range t3CodexHomeDirs(home) {
+		add(dir)
 	}
 	return dirs
 }
 
-func scanCodexSessionTokens(dir string, month time.Time, after time.Time) (map[string]map[string]int64, bool) {
+func scanCodexSessionTokens(dir string, month time.Time, after time.Time) (map[string]map[string]tokenUsageTotals, bool) {
 	type candidate struct {
 		path string
 		info os.FileInfo
 	}
 	var files []candidate
 	roots := map[string]bool{}
+	var cleanRoots []string
+	present := map[string]bool{}
 	for _, walkRoot := range codexLogDirs(dir) {
 		if roots[walkRoot] {
 			continue
@@ -390,10 +423,16 @@ func scanCodexSessionTokens(dir string, month time.Time, after time.Time) (map[s
 			continue
 		}
 		roots[walkRoot] = true
-		_ = filepath.WalkDir(walkRoot, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil || entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+		walkHadErr := false
+		walkErr := filepath.WalkDir(walkRoot, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				walkHadErr = true
 				return nil
 			}
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+				return nil
+			}
+			present[path] = true
 			info, statErr := entry.Info()
 			if statErr != nil {
 				return nil
@@ -404,24 +443,32 @@ func scanCodexSessionTokens(dir string, month time.Time, after time.Time) (map[s
 			files = append(files, candidate{path, info})
 			return nil
 		})
+		if walkErr == nil && !walkHadErr {
+			cleanRoots = append(cleanRoots, filepath.Clean(walkRoot))
+		}
 	}
 	if len(roots) == 0 {
 		return nil, false
 	}
+	pruneCodexTokenCache(cleanRoots, present)
+
 	seen := map[string]bool{}
 	loc := month.Location()
 	monthKey := month.Format("2006-01")
-	totals := map[string]map[string]int64{}
+	totals := map[string]map[string]tokenUsageTotals{}
 	var totalsMu sync.Mutex
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 8)
 	for _, f := range files {
 		wg.Add(1)
+		sem <- struct{}{}
 		go func(f candidate) {
 			defer wg.Done()
-			sem <- struct{}{}
 			defer func() { <-sem }()
-			events := codexTokenContributions(f.path, f.info)
+			events, ok := codexTokenContributions(f.path, f.info)
+			if !ok {
+				return
+			}
 			totalsMu.Lock()
 			for _, c := range events {
 				ts := c.At.In(loc)
@@ -431,9 +478,11 @@ func scanCodexSessionTokens(dir string, month time.Time, after time.Time) (map[s
 				seen[c.ID] = true
 				day := ts.Format("2006-01-02")
 				if totals[day] == nil {
-					totals[day] = map[string]int64{}
+					totals[day] = map[string]tokenUsageTotals{}
 				}
-				totals[day][c.Model] += c.Count
+				cur := totals[day][c.Model]
+				cur.add(c.Totals)
+				totals[day][c.Model] = cur
 			}
 			totalsMu.Unlock()
 		}(f)
@@ -444,14 +493,14 @@ func scanCodexSessionTokens(dir string, month time.Time, after time.Time) (map[s
 
 // scanOpenCodeTokenDelta sums OpenCode assistant-message tokens from the
 // local OpenCode DB for messages in [monthStart, monthEnd) created after
-// `after`, by day then model. Returns nil when the DB is unavailable.
-func scanOpenCodeTokenDeltaUncached(dbPath string, monthStart, monthEnd, after time.Time, loc *time.Location) map[string]map[string]int64 {
+// `after`, by day then model. Returns ok=false when the DB cannot be read.
+func scanOpenCodeTokenDeltaUncached(dbPath string, monthStart, monthEnd, after time.Time, loc *time.Location) (map[string]map[string]tokenUsageTotals, bool) {
 	if dbPath == "" {
-		return nil
+		return nil, false
 	}
 	db, err := openSQLiteReadOnly(dbPath)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer db.Close()
 	afterMs := monthStart.UnixMilli() - 1
@@ -464,10 +513,10 @@ func scanOpenCodeTokenDeltaUncached(dbPath string, monthStart, monthEnd, after t
 	rows, err := db.Query(`SELECT data FROM session_message WHERE type IN ('assistant', 'compaction') AND time_created >= ? AND time_created < ? AND time_created > ?`,
 		monthStart.UnixMilli(), monthEnd.UnixMilli(), afterMs)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer rows.Close()
-	totals := map[string]map[string]int64{}
+	totals := map[string]map[string]tokenUsageTotals{}
 	for rows.Next() {
 		var raw string
 		if rows.Scan(&raw) != nil {
@@ -487,39 +536,47 @@ func scanOpenCodeTokenDeltaUncached(dbPath string, monthStart, monthEnd, after t
 		}
 		// Mirror T3's summary counting, which adds reasoning on top of
 		// output (verified against its cache buckets per model).
-		count := msg.Tokens.Input + msg.Tokens.Output + 2*msg.Tokens.Reasoning + cacheRead + cacheWrite
-		if count <= 0 {
+		t := tokenUsageTotals{
+			UncachedInputTokens: msg.Tokens.Input,
+			CachedInputTokens:   cacheRead,
+			CacheCreationTokens: cacheWrite,
+			OutputTokens:        msg.Tokens.Output + msg.Tokens.Reasoning,
+			ReasoningTokens:     msg.Tokens.Reasoning,
+		}
+		if t.total() <= 0 {
 			continue
 		}
 		dayKey := time.UnixMilli(msg.Time.Created).In(loc).Format("2006-01-02")
 		if totals[dayKey] == nil {
-			totals[dayKey] = map[string]int64{}
+			totals[dayKey] = map[string]tokenUsageTotals{}
 		}
-		totals[dayKey][model] += count
+		cur := totals[dayKey][model]
+		cur.add(t)
+		totals[dayKey][model] = cur
 	}
 	if rows.Err() != nil {
-		return nil
+		return nil, false
 	}
-	return totals
+	return totals, true
 }
 
 // scanAntigravityTokenDelta sums Antigravity turn tokens from T3's local
 // state DB for turns in [monthStart, monthEnd) completed after `after`, by
-// day then model. Returns nil when the DB is unavailable.
-func scanAntigravityTokenDeltaUncached(dbPath string, monthStart, monthEnd, after time.Time, loc *time.Location) map[string]map[string]int64 {
+// day then model. Returns ok=false when the DB cannot be read.
+func scanAntigravityTokenDeltaUncached(dbPath string, monthStart, monthEnd, after time.Time, loc *time.Location) (map[string]map[string]tokenUsageTotals, bool) {
 	if dbPath == "" {
-		return nil
+		return nil, false
 	}
 	db, err := openSQLiteReadOnly(dbPath)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer db.Close()
 	// shortcut: newest 5000 turns; raise if a stale T3 cache can ever hold
 	// more than that many unflushed Antigravity turns.
 	rows, err := db.Query(`SELECT started_at, completed_at, payload_json FROM orchestration_v2_projection_provider_turns WHERE provider_turn_id LIKE '%:antigravity:%' ORDER BY rowid DESC LIMIT 5000`)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer rows.Close()
 	// Rows arrive newest-first; once timestamps fall a day behind the
@@ -529,7 +586,7 @@ func scanAntigravityTokenDeltaUncached(dbPath string, monthStart, monthEnd, afte
 		cutoff = monthStart
 	}
 	cutoff = cutoff.Add(-24 * time.Hour)
-	totals := map[string]map[string]int64{}
+	totals := map[string]map[string]tokenUsageTotals{}
 	for rows.Next() {
 		var startedStr, completedStr, raw sql.NullString
 		if rows.Scan(&startedStr, &completedStr, &raw) != nil || !raw.Valid {
@@ -554,8 +611,10 @@ func scanAntigravityTokenDeltaUncached(dbPath string, monthStart, monthEnd, afte
 			continue
 		}
 		usage := payload.TurnTokenUsage
-		count := totalInputCacheTotals(usage.InputTokens, usage.CachedInputTokens, usage.CacheCreation).total() + usage.OutputTokens + usage.ReasoningTokens
-		if count <= 0 {
+		t := totalInputCacheTotals(usage.InputTokens, usage.CachedInputTokens, usage.CacheCreation)
+		t.OutputTokens = usage.OutputTokens
+		t.ReasoningTokens = usage.ReasoningTokens
+		if t.total() <= 0 {
 			continue
 		}
 		model := strings.TrimSpace(payload.Model)
@@ -567,14 +626,16 @@ func scanAntigravityTokenDeltaUncached(dbPath string, monthStart, monthEnd, afte
 		}
 		dayKey := ts.In(loc).Format("2006-01-02")
 		if totals[dayKey] == nil {
-			totals[dayKey] = map[string]int64{}
+			totals[dayKey] = map[string]tokenUsageTotals{}
 		}
-		totals[dayKey][model] += count
+		cur := totals[dayKey][model]
+		cur.add(t)
+		totals[dayKey][model] = cur
 	}
 	if rows.Err() != nil {
-		return nil
+		return nil, false
 	}
-	return totals
+	return totals, true
 }
 
 func antigravityCLIConversationsDir() string {
@@ -592,7 +653,7 @@ func antigravityCLIConversationsDir() string {
 // field 9 layout verified against `agy --print --output-format json` usage
 // output: 2 = uncached input, 5 = cached input, 3 = output including
 // thinking (9 = thinking, a subset of 3, excluded from totals).
-func scanAntigravityCLITokenDelta(dir string, monthStart, monthEnd, after time.Time, loc *time.Location) map[string]map[string]int64 {
+func scanAntigravityCLITokenDelta(dir string, monthStart, monthEnd, after time.Time, loc *time.Location) map[string]map[string]tokenUsageTotals {
 	if dir == "" {
 		return nil
 	}
@@ -603,11 +664,10 @@ func scanAntigravityCLITokenDelta(dir string, monthStart, monthEnd, after time.T
 	if cutoff.Before(monthStart) {
 		cutoff = monthStart
 	}
-	totals := map[string]map[string]int64{}
-	// Parse (or reuse cached parses of) the databases in parallel; the
-	// window filters below then run over the cached step lists, which is
-	// what makes repeat scans against an unchanged-but-recently-active
-	// database nearly free.
+	totals := map[string]map[string]tokenUsageTotals{}
+	// Parse (or reuse cached parses of) the databases with bounded SQLite
+	// concurrency; the window filters below then run over the cached step
+	// lists, which makes repeat scans against unchanged DBs nearly free.
 	type parsed struct {
 		model string
 		steps []cliStep
@@ -615,19 +675,22 @@ func scanAntigravityCLITokenDelta(dir string, monthStart, monthEnd, after time.T
 	}
 	results := make([]parsed, len(files))
 	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
 	for i, path := range files {
 		if !fileChangedAfter(path, cutoff) {
 			continue
 		}
 		wg.Add(1)
+		sem <- struct{}{}
 		go func(i int, path string) {
 			defer wg.Done()
+			defer func() { <-sem }()
 			model, steps, ok := cliDBSteps(path)
 			results[i] = parsed{model, steps, ok}
 		}(i, path)
 	}
 	wg.Wait()
-	pruneCLICache(files)
+	pruneCLICache(dir, files)
 	for _, r := range results {
 		if !r.ok {
 			continue
@@ -639,9 +702,11 @@ func scanAntigravityCLITokenDelta(dir string, monthStart, monthEnd, after time.T
 			}
 			dayKey := ts.In(loc).Format("2006-01-02")
 			if totals[dayKey] == nil {
-				totals[dayKey] = map[string]int64{}
+				totals[dayKey] = map[string]tokenUsageTotals{}
 			}
-			totals[dayKey][r.model] += step.Count
+			cur := totals[dayKey][r.model]
+			cur.add(step.Totals)
+			totals[dayKey][r.model] = cur
 		}
 	}
 	return totals
@@ -659,10 +724,10 @@ func fileChangedAfter(path string, after time.Time) bool {
 	return false
 }
 
-func antigravityCLIModel(db *sql.DB) string {
+func antigravityCLIModel(db *sql.DB) (string, bool) {
 	rows, err := db.Query(`SELECT data FROM gen_metadata`)
 	if err != nil {
-		return "unknown"
+		return "", false
 	}
 	defer rows.Close()
 	requested := ""
@@ -673,16 +738,19 @@ func antigravityCLIModel(db *sql.DB) string {
 		}
 		top := parseProtoFields(blob)
 		if model := string(protoBytes(parseProtoFields(protoBytes(top, 1)), 19)); model != "" {
-			return model
+			return model, true
 		}
 		if requested == "" {
 			requested = string(protoBytes(parseProtoFields(protoBytes(top, 3)), 28))
 		}
 	}
-	if requested != "" {
-		return requested
+	if rows.Err() != nil {
+		return "", false
 	}
-	return "unknown"
+	if requested != "" {
+		return requested, true
+	}
+	return "unknown", true
 }
 
 type protoField struct {
@@ -770,7 +838,7 @@ func protoBytes(fields []protoField, num int) []byte {
 	return nil
 }
 
-func aggregateMonthlyTokens(summary tokenUsageSummary, extra map[string]map[string]map[string]int64, now time.Time) monthlyTokenUsage {
+func aggregateMonthlyTokens(summary tokenUsageSummary, extra map[string]map[string]map[string]tokenUsageTotals, now time.Time) monthlyTokenUsage {
 	location := now.Location()
 	if summary.TimeZone != "" {
 		if loaded, err := time.LoadLocation(summary.TimeZone); err == nil {
@@ -809,11 +877,7 @@ func aggregateMonthlyTokens(summary tokenUsageSummary, extra map[string]map[stri
 		}
 		n := bucket.Totals.total()
 		summaryByProvider[bucket.Provider][bucket.Model] += n
-		totals.UncachedInputTokens += bucket.Totals.UncachedInputTokens
-		totals.CachedInputTokens += bucket.Totals.CachedInputTokens
-		totals.CacheCreationTokens += bucket.Totals.CacheCreationTokens
-		totals.OutputTokens += bucket.Totals.OutputTokens
-		totals.ReasoningTokens += bucket.Totals.ReasoningTokens
+		totals.add(bucket.Totals)
 		addToDay(bucket.Day, bucket.Provider, n)
 	}
 	for provider, byDayDelta := range extra {
@@ -821,15 +885,17 @@ func aggregateMonthlyTokens(summary tokenUsageSummary, extra map[string]map[stri
 			if !strings.HasPrefix(dayKey, monthKey) {
 				continue
 			}
-			for model, tokens := range models {
-				if model == "" || tokens <= 0 {
+			for model, delta := range models {
+				n := delta.total()
+				if model == "" || n <= 0 {
 					continue
 				}
 				if summaryByProvider[provider] == nil {
 					summaryByProvider[provider] = map[string]int64{}
 				}
-				summaryByProvider[provider][model] += tokens
-				addToDay(dayKey, provider, tokens)
+				summaryByProvider[provider][model] += n
+				totals.add(delta)
+				addToDay(dayKey, provider, n)
 			}
 		}
 	}

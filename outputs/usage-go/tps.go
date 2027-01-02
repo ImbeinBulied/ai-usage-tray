@@ -1,10 +1,10 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"net/url"
 	"os"
@@ -273,16 +273,16 @@ type openCodeMessageData struct {
 	} `json:"tokens"`
 }
 
-func scanOpenCodeTPSUncached(dbPath string, limit int) ([]tpsSample, []liveCacheSample) {
+func scanOpenCodeTPSUncached(dbPath string, limit int) ([]tpsSample, []liveCacheSample, bool) {
 	db, err := openSQLiteReadOnly(dbPath)
 	if err != nil {
-		return nil, nil
+		return nil, nil, false
 	}
 	defer db.Close()
 
 	rows, err := db.Query(`SELECT data FROM session_message WHERE type='assistant' ORDER BY rowid DESC LIMIT ?`, limit)
 	if err != nil {
-		return nil, nil
+		return nil, nil, false
 	}
 	defer rows.Close()
 
@@ -337,7 +337,10 @@ func scanOpenCodeTPSUncached(dbPath string, limit int) ([]tpsSample, []liveCache
 			Kind:      "decode",
 		})
 	}
-	return out, cacheOut
+	if rows.Err() != nil {
+		return nil, nil, false
+	}
+	return out, cacheOut, true
 }
 
 func scanCodexTPS(dir string, maxFiles int) ([]tpsSample, []liveCacheSample) {
@@ -388,7 +391,10 @@ func scanCodexTPS(dir string, maxFiles int) ([]tpsSample, []liveCacheSample) {
 		entry, hit := codexTPSCache.entries[f.path]
 		codexTPSCache.Unlock()
 		if !hit || entry.size != f.size || !entry.modTime.Equal(f.modTime) {
-			tps, cache := scanCodexTPSFile(f.path)
+			tps, cache, ok := scanCodexTPSFileChecked(f.path)
+			if !ok {
+				continue
+			}
 			entry = codexTPSCacheEntry{size: f.size, modTime: f.modTime, tps: tps, cache: cache}
 			codexTPSCache.Lock()
 			codexTPSCache.entries[f.path] = entry
@@ -435,7 +441,9 @@ var codexTPSCache = struct {
 // state (model, step start, token counts). Most lines are tool traffic;
 // skipping their JSON decode keeps repeat scans cheap.
 func codexLineMayMatter(line []byte) bool {
-	return bytes.Contains(line, []byte("turn_context")) ||
+	return bytes.Contains(line, []byte("session_meta")) ||
+		bytes.Contains(line, []byte("token_usage_record")) ||
+		bytes.Contains(line, []byte("turn_context")) ||
 		bytes.Contains(line, []byte("task_started")) ||
 		bytes.Contains(line, []byte("token_count")) ||
 		bytes.Contains(line, []byte("function_call")) ||
@@ -464,40 +472,78 @@ func codexGeneratedItem(itemType, role string) bool {
 }
 
 func scanCodexTPSFile(path string) ([]tpsSample, []liveCacheSample) {
+	tps, cache, _ := scanCodexTPSFileChecked(path)
+	return tps, cache
+}
+
+func scanCodexTPSFileChecked(path string) ([]tpsSample, []liveCacheSample, bool) {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, nil
+		return nil, nil, false
 	}
 	defer file.Close()
 
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	beforeInfo, statErr := file.Stat()
+
 	var out []tpsSample
-	var cacheOut []liveCacheSample
+	var contribs []codexTokenContribution
+	session := filepath.Base(path)
+	modern := false
 	model := ""
 	var stepStart, stepEnd time.Time
 	var prevTotal *codexTokenUsage
 
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if len(line) == 0 || !codexLineMayMatter(line) {
-			continue
+	readErr := forEachCodexLine(file, func(line []byte) {
+		if !codexLineMayMatter(line) {
+			return
 		}
 		var record codexSessionLine
-		if json.Unmarshal(line, &record) != nil || record.Timestamp == "" {
-			continue
-		}
-		ts, err := time.Parse(time.RFC3339Nano, record.Timestamp)
-		if err != nil {
-			continue
+		if json.Unmarshal(line, &record) != nil {
+			return
 		}
 		switch record.Type {
+		case "session_meta":
+			var meta struct{ ID string }
+			if json.Unmarshal(record.Payload, &meta) == nil && meta.ID != "" {
+				session = meta.ID
+			}
 		case "turn_context":
 			var ctx codexTurnContext
 			if json.Unmarshal(record.Payload, &ctx) == nil && ctx.Model != "" {
 				model = ctx.Model
 			}
+		case "token_usage_record":
+			var r struct {
+				ResponseID string `json:"response_id"`
+				Model      string
+				Usage      codexTokenUsage
+			}
+			ts, err := time.Parse(time.RFC3339Nano, record.Timestamp)
+			if err != nil || json.Unmarshal(record.Payload, &r) != nil || r.ResponseID == "" {
+				return
+			}
+			t := totalInputCacheTotals(r.Usage.InputTokens, r.Usage.CachedInputTokens, r.Usage.CacheWriteInputTokens)
+			t.OutputTokens = r.Usage.OutputTokens
+			if r.Model == "" {
+				r.Model = model
+			}
+			if t.total() > 0 && r.Model != "" {
+				modern = true
+				contribs = append(contribs, codexTokenContribution{
+					ID:     "response:" + r.ResponseID,
+					At:     ts,
+					Model:  r.Model,
+					Totals: t,
+				})
+			}
 		case "response_item":
+			if record.Timestamp == "" {
+				return
+			}
+			ts, err := time.Parse(time.RFC3339Nano, record.Timestamp)
+			if err != nil {
+				return
+			}
 			var item struct {
 				Type string `json:"type"`
 				Role string `json:"role"`
@@ -508,9 +554,16 @@ func scanCodexTPSFile(path string) ([]tpsSample, []liveCacheSample) {
 				}
 			}
 		case "event_msg":
+			if record.Timestamp == "" {
+				return
+			}
+			ts, err := time.Parse(time.RFC3339Nano, record.Timestamp)
+			if err != nil {
+				return
+			}
 			var event codexTokenCountEvent
 			if json.Unmarshal(record.Payload, &event) != nil {
-				continue
+				return
 			}
 			switch event.Type {
 			case "task_started":
@@ -518,19 +571,35 @@ func scanCodexTPSFile(path string) ([]tpsSample, []liveCacheSample) {
 				stepEnd = time.Time{}
 			case "token_count":
 				if event.Info == nil {
-					continue
+					return
 				}
 				if event.Info.TotalTokenUsage != nil {
 					if prevTotal != nil && *prevTotal == *event.Info.TotalTokenUsage {
-						continue
+						return
 					}
 					copied := *event.Info.TotalTokenUsage
 					prevTotal = &copied
 				}
+				if !modern && model != "" && event.Info.LastTokenUsage != nil {
+					lu := event.Info.LastTokenUsage
+					t := totalInputCacheTotals(lu.InputTokens, lu.CachedInputTokens, lu.CacheWriteInputTokens)
+					t.OutputTokens = lu.OutputTokens
+					if event.Info.LastUsageIncludesReasoning != nil && !*event.Info.LastUsageIncludesReasoning {
+						t.ReasoningTokens = lu.ReasoningOutputTokens
+					}
+					if count := t.total(); count > 0 {
+						contribs = append(contribs, codexTokenContribution{
+							ID:     fmt.Sprintf("legacy:%s:%s:%s:%d", session, record.Timestamp, model, count),
+							At:     ts,
+							Model:  model,
+							Totals: t,
+						})
+					}
+				}
 				if model == "" || stepStart.IsZero() || event.Info.LastTokenUsage == nil {
 					stepStart = ts
 					stepEnd = time.Time{}
-					continue
+					return
 				}
 				lu := event.Info.LastTokenUsage
 				tokens := lu.OutputTokens
@@ -557,16 +626,35 @@ func scanCodexTPSFile(path string) ([]tpsSample, []liveCacheSample) {
 				stepEnd = time.Time{}
 			}
 		}
+	})
+	if readErr != nil {
+		return nil, nil, false
 	}
-	// Use the monthly parser's response identities and legacy fallback.
-	if info, err := file.Stat(); err == nil {
-		for _, c := range codexTokenContributions(path, info) {
-			if c.Input.inputTotal() > 0 {
-				cacheOut = append(cacheOut, liveCacheSample{responseKey: c.ID, Provider: "codex", Model: c.Model, Totals: c.Input, At: c.At})
-			}
+
+	// Reuse the single-pass contributions in codexTokenCache when the file did
+	// not change mid-read so monthly scans do not reopen and reparse it.
+	if statErr == nil {
+		if afterInfo, err := file.Stat(); err == nil &&
+			beforeInfo.Size() == afterInfo.Size() &&
+			beforeInfo.ModTime().Equal(afterInfo.ModTime()) {
+			storeCodexTokenContributions(path, afterInfo, contribs)
 		}
 	}
-	return out, cacheOut
+
+	var cacheOut []liveCacheSample
+	for _, c := range contribs {
+		in := c.Totals.inputTotals()
+		if in.inputTotal() > 0 {
+			cacheOut = append(cacheOut, liveCacheSample{
+				responseKey: c.ID,
+				Provider:    "codex",
+				Model:       c.Model,
+				Totals:      in,
+				At:          c.At,
+			})
+		}
+	}
+	return out, cacheOut, true
 }
 
 type t3TurnPayload struct {
@@ -581,10 +669,10 @@ type t3TurnPayload struct {
 	} `json:"turnTokenUsage"`
 }
 
-func scanAntigravityTPSUncached(dbPath string, limit int) ([]tpsSample, []liveCacheSample) {
+func scanAntigravityTPSUncached(dbPath string, limit int) ([]tpsSample, []liveCacheSample, bool) {
 	db, err := openSQLiteReadOnly(dbPath)
 	if err != nil {
-		return nil, nil
+		return nil, nil, false
 	}
 	defer db.Close()
 
@@ -593,7 +681,7 @@ func scanAntigravityTPSUncached(dbPath string, limit int) ([]tpsSample, []liveCa
 		limit,
 	)
 	if err != nil {
-		return nil, nil
+		return nil, nil, false
 	}
 	defer rows.Close()
 
@@ -641,7 +729,10 @@ func scanAntigravityTPSUncached(dbPath string, limit int) ([]tpsSample, []liveCa
 			Kind:      "turn",
 		})
 	}
-	return out, cacheOut
+	if rows.Err() != nil {
+		return nil, nil, false
+	}
+	return out, cacheOut, true
 }
 
 func medianFloat(vals []float64) float64 {

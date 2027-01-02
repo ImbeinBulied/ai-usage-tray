@@ -448,14 +448,18 @@ func TestScanAntigravityCLITokenDelta(t *testing.T) {
 	}
 
 	got := scanAntigravityCLITokenDelta(dir, monthStart, monthEnd, after, time.UTC)
-	if len(got) != 2 || got["2026-12-10"]["gemini-test"] != 1250 || got["2026-12-11"]["gemini-test"] != 15 {
+	if len(got) != 2 || got["2026-12-10"]["gemini-test"].total() != 1250 || got["2026-12-11"]["gemini-test"].total() != 15 {
 		t.Fatalf("unexpected CLI token delta: %+v", got)
+	}
+	wantDay10 := tokenUsageTotals{UncachedInputTokens: 1000, CachedInputTokens: 200, OutputTokens: 50}
+	if got["2026-12-10"]["gemini-test"] != wantDay10 {
+		t.Fatalf("unexpected CLI token breakdown: got %+v, want %+v", got["2026-12-10"]["gemini-test"], wantDay10)
 	}
 
 	// With no cache baseline (after zero) the mtime gate falls back to the
 	// month start, so the full month in the file is counted instead.
 	full := scanAntigravityCLITokenDelta(dir, monthStart, monthEnd, time.Time{}, time.UTC)
-	if len(full) != 2 || full["2026-12-10"]["gemini-test"] != 21248 || full["2026-12-11"]["gemini-test"] != 15 {
+	if len(full) != 2 || full["2026-12-10"]["gemini-test"].total() != 21248 || full["2026-12-11"]["gemini-test"].total() != 15 {
 		t.Fatalf("unexpected no-baseline CLI token delta: %+v", full)
 	}
 }
@@ -569,8 +573,390 @@ func TestCodexOverlappingHomes(t *testing.T) {
 		want  int64
 	}{{time.Time{}, 90}, {month.Add(9*24*time.Hour + 12*time.Hour), 75}} {
 		got, ok := scanCodexSessionTokens(codexSessionsDir(), month, tc.after)
-		if !ok || got["2026-12-10"]["gpt"] != tc.want {
+		if !ok || got["2026-12-10"]["gpt"].total() != tc.want {
 			t.Fatalf("after %v: got %v, want %d", tc.after, got, tc.want)
 		}
+	}
+}
+
+func TestLoadMonthlyTokensIncludesStandaloneCLIBeforeCacheReadAt(t *testing.T) {
+	original := monthlyTokens
+	t.Cleanup(func() { monthlyTokens = original })
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("LOCALAPPDATA", "")
+
+	now := time.Date(2026, 12, 10, 12, 10, 0, 0, time.UTC)
+	cacheTime := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	cacheDir := filepath.Join(home, ".t3", "userdata")
+	if err := os.MkdirAll(cacheDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cache := tokenUsageCache{Entries: []tokenUsageEntry{{Summary: tokenUsageSummary{
+		ReadAt: cacheTime, TimeZone: "UTC", SinceDay: "2026-12-01",
+		Buckets: []tokenUsageBucket{{
+			Day: "2026-12-10", Provider: "codex", Model: "gpt-6.2-sol",
+			Totals: tokenUsageTotals{UncachedInputTokens: 500, OutputTokens: 100},
+		}},
+	}}}}
+	data, err := json.Marshal(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "usage-summary-cache-v1.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cliDir := filepath.Join(home, ".gemini", "antigravity-cli", "conversations")
+	if err := os.MkdirAll(cliDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(cliDir, "conv1.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE steps (metadata BLOB)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE gen_metadata (data BLOB)`); err != nil {
+		t.Fatal(err)
+	}
+	// One step BEFORE latest.ReadAt and one step AFTER latest.ReadAt.
+	// T3's usage-summary-cache never contains standalone agy CLI DBs, so
+	// both steps must be included.
+	for _, blob := range [][]byte{
+		cliStepMetadata(time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC).Unix(), &cliUsageFixture{input: 1000, cached: 400, output: 100}),
+		cliStepMetadata(time.Date(2026, 12, 10, 12, 5, 0, 0, time.UTC).Unix(), &cliUsageFixture{input: 200, cached: 50, output: 25}),
+	} {
+		if _, err := db.Exec(`INSERT INTO steps VALUES (?)`, blob); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO gen_metadata VALUES (?)`, protoBytesField(1, protoBytesField(19, []byte("gemini-cli")))); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(dbPath, now, now); err != nil {
+		t.Fatal(err)
+	}
+
+	loadMonthlyTokens(now)
+	if !monthlyTokens.Available {
+		t.Fatal("expected monthly tokens to be available")
+	}
+	// Antigravity: (1000+400+100) + (200+50+25) = 1775.
+	if got := monthlyTokens.Providers[2]; got.Provider != "antigravity" || got.Tokens != 1775 {
+		t.Fatalf("expected full-month 1775 Antigravity CLI tokens (including before ReadAt), got %+v", got)
+	}
+	// Totals must include both T3 cache buckets AND local extra deltas.
+	wantTotals := tokenUsageTotals{
+		UncachedInputTokens: 500 + 1000 + 200,
+		CachedInputTokens:   400 + 50,
+		OutputTokens:        100 + 100 + 25,
+	}
+	if monthlyTokens.Totals != wantTotals {
+		t.Fatalf("monthlyTokens.Totals = %+v, want %+v", monthlyTokens.Totals, wantTotals)
+	}
+}
+
+func TestLoadMonthlyTokensBrowsingEmptyMonthClearsPreviousMonth(t *testing.T) {
+	original := monthlyTokens
+	t.Cleanup(func() { monthlyTokens = original })
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("LOCALAPPDATA", "")
+
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	sessionDir := filepath.Join(home, ".codex", "sessions", "2026", "12", "10")
+	if err := os.MkdirAll(sessionDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	sessionPath := filepath.Join(sessionDir, "rollout.jsonl")
+	lines := `{"timestamp":"2026-12-10T10:00:00Z","type":"token_usage_record","payload":{"response_id":"r1","model":"gpt-test","usage":{"input_tokens":300,"cached_input_tokens":200,"output_tokens":40}}}` + "\n"
+	if err := os.WriteFile(sessionPath, []byte(lines), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(sessionPath, now, now); err != nil {
+		t.Fatal(err)
+	}
+
+	// Load current month (December) with no T3 cache.
+	loadMonthlyTokensForMonth(now, 0)
+	if !monthlyTokens.Available || monthlyTokens.Month.Month() != time.December {
+		t.Fatalf("expected December view, got %+v", monthlyTokens)
+	}
+	if monthlyTokens.Providers[0].Tokens != 340 {
+		t.Fatalf("expected 340 Codex tokens, got %+v", monthlyTokens.Providers[0])
+	}
+	wantDecTotals := tokenUsageTotals{UncachedInputTokens: 100, CachedInputTokens: 200, OutputTokens: 40}
+	if monthlyTokens.Totals != wantDecTotals {
+		t.Fatalf("December Totals = %+v, want %+v", monthlyTokens.Totals, wantDecTotals)
+	}
+
+	// Browse to empty November with no T3 cache: must NOT leave December stuck.
+	loadMonthlyTokensForMonth(now, -1)
+	if !monthlyTokens.Available || monthlyTokens.Month.Month() != time.November {
+		t.Fatalf("expected empty November view, got %+v", monthlyTokens)
+	}
+	for _, p := range monthlyTokens.Providers {
+		if p.Tokens != 0 {
+			t.Fatalf("expected 0 tokens in empty November for %s, got %+v", p.Provider, p)
+		}
+	}
+	if monthlyTokens.Totals != (tokenUsageTotals{}) || len(monthlyTokens.Days) != 0 {
+		t.Fatalf("expected zero totals and empty days in empty November, got %+v", monthlyTokens)
+	}
+}
+
+func TestSQLiteTokenDeltaCacheSkipsErrorsAndReplacesOnWALUpdate(t *testing.T) {
+	dir := t.TempDir()
+	monthStart := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	monthEnd := monthStart.AddDate(0, 1, 0)
+	after := time.Time{}
+
+	// --- OpenCode token delta cache ---
+	ocPath := filepath.Join(dir, "opencode.db")
+	ocDB, err := sql.Open("sqlite", ocPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ocDB.Close()
+	if _, err := ocDB.Exec(`PRAGMA journal_mode=WAL`); err != nil {
+		t.Fatal(err)
+	}
+	// Missing table -> query error must NOT be cached.
+	if _, ok := scanOpenCodeTokenDelta(ocPath, monthStart, monthEnd, after, time.UTC); ok {
+		t.Fatal("expected ok=false when table is missing")
+	}
+	key := tokenDeltaCacheKey(ocPath, monthStart, monthEnd, after, time.UTC)
+	ocTokenDeltaCache.Lock()
+	_, cachedOnErr := ocTokenDeltaCache.entries[key]
+	ocTokenDeltaCache.Unlock()
+	if cachedOnErr {
+		t.Fatal("failed OpenCode SQLite scan must not be cached")
+	}
+
+	if _, err := ocDB.Exec(`CREATE TABLE session_message (type TEXT, time_created INTEGER, data TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	ts1 := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	msg1 := fmt.Sprintf(`{"model":{"id":"m1"},"time":{"created":%d},"tokens":{"input":100,"output":20,"reasoning":0}}`, ts1.UnixMilli())
+	if _, err := ocDB.Exec(`INSERT INTO session_message VALUES ('assistant', ?, ?)`, ts1.UnixMilli(), msg1); err != nil {
+		t.Fatal(err)
+	}
+	got1, ok := scanOpenCodeTokenDelta(ocPath, monthStart, monthEnd, after, time.UTC)
+	if !ok || got1["2026-12-10"]["m1"].total() != 120 {
+		t.Fatalf("first scan: ok=%v got=%+v", ok, got1)
+	}
+	// Update via WAL and rescan: result must update and replace in-place.
+	ts2 := ts1.Add(time.Minute)
+	msg2 := fmt.Sprintf(`{"model":{"id":"m1"},"time":{"created":%d},"tokens":{"input":50,"output":10,"reasoning":0}}`, ts2.UnixMilli())
+	if _, err := ocDB.Exec(`INSERT INTO session_message VALUES ('assistant', ?, ?)`, ts2.UnixMilli(), msg2); err != nil {
+		t.Fatal(err)
+	}
+	got2, ok := scanOpenCodeTokenDelta(ocPath, monthStart, monthEnd, after, time.UTC)
+	if !ok || got2["2026-12-10"]["m1"].total() != 180 {
+		t.Fatalf("after WAL update: ok=%v got=%+v", ok, got2)
+	}
+	ocTokenDeltaCache.Lock()
+	ocCount := 0
+	for k := range ocTokenDeltaCache.entries {
+		if k.path == ocPath {
+			ocCount++
+		}
+	}
+	ocTokenDeltaCache.Unlock()
+	if ocCount != 1 {
+		t.Fatalf("expected 1 cache entry for %s after WAL update, got %d", ocPath, ocCount)
+	}
+
+	// --- Antigravity CLI cliDBSteps error handling ---
+	cliPath := filepath.Join(dir, "cli.db")
+	cliDB, err := sql.Open("sqlite", cliPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cliDB.Close()
+	if _, err := cliDB.Exec(`CREATE TABLE gen_metadata (data BLOB)`); err != nil {
+		t.Fatal(err)
+	}
+	// steps table missing -> must return ok=false and NOT cache empty.
+	if _, _, ok := cliDBSteps(cliPath); ok {
+		t.Fatal("expected ok=false when steps table is missing")
+	}
+	cliCache.Lock()
+	_, cliCachedOnErr := cliCache.entries[cliPath]
+	cliCache.Unlock()
+	if cliCachedOnErr {
+		t.Fatal("failed cliDBSteps query must not be cached")
+	}
+}
+
+func TestCodexTokenCacheSkipsErrorsAndPrunesDeletedFiles(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", "")
+
+	dir := filepath.Join(home, ".codex", "sessions")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	keepPath := filepath.Join(dir, "keep.jsonl")
+	delPath := filepath.Join(dir, "delete.jsonl")
+	line := func(id string) string {
+		return fmt.Sprintf(`{"timestamp":"2026-12-10T10:00:00Z","type":"token_usage_record","payload":{"response_id":%q,"model":"gpt","usage":{"input_tokens":50,"output_tokens":10}}}`, id) + "\n"
+	}
+	if err := os.WriteFile(keepPath, []byte(line("k1")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(delPath, []byte(line("d1")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(keepPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Failed read must not be cached.
+	missingPath := filepath.Join(dir, "missing.jsonl")
+	if _, ok := codexTokenContributions(missingPath, info); ok {
+		t.Fatal("expected ok=false for missing file")
+	}
+	codexTokenCache.Lock()
+	_, cachedMissing := codexTokenCache.entries[missingPath]
+	codexTokenCache.Unlock()
+	if cachedMissing {
+		t.Fatal("failed codexTokenContributions read must not be cached")
+	}
+
+	month := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	got, ok := scanCodexSessionTokens(dir, month, time.Time{})
+	if !ok || got["2026-12-10"]["gpt"].total() != 120 {
+		t.Fatalf("initial scan: ok=%v got=%+v", ok, got)
+	}
+
+	if err := os.Remove(delPath); err != nil {
+		t.Fatal(err)
+	}
+	got2, ok := scanCodexSessionTokens(dir, month, time.Time{})
+	if !ok || got2["2026-12-10"]["gpt"].total() != 60 {
+		t.Fatalf("after delete: ok=%v got=%+v", ok, got2)
+	}
+	codexTokenCache.Lock()
+	_, delStillCached := codexTokenCache.entries[delPath]
+	_, keepStillCached := codexTokenCache.entries[keepPath]
+	codexTokenCache.Unlock()
+	if delStillCached {
+		t.Fatal("deleted codex session file was not pruned from codexTokenCache")
+	}
+	if !keepStillCached {
+		t.Fatal("existing codex session file was unexpectedly evicted from codexTokenCache")
+	}
+}
+
+func TestCodexLogDirsCachesSettingsAndExpandsTilde(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	// Bare ~, ~/, and Windows ~\ expansion.
+	if got := expandHomePath(home, "~"); got != home {
+		t.Fatalf("expandHomePath(~) = %q, want %q", got, home)
+	}
+	if got := expandHomePath(home, "~/a/b"); got != filepath.Join(home, "a", "b") {
+		t.Fatalf("expandHomePath(~/a/b) = %q, want %q", got, filepath.Join(home, "a", "b"))
+	}
+	if got := expandHomePath(home, `~\win\codex`); got != filepath.Join(home, "win", "codex") {
+		t.Fatalf(`expandHomePath(~\win\codex) = %q, want %q`, got, filepath.Join(home, "win", "codex"))
+	}
+
+	settingsPath := filepath.Join(home, ".t3", "userdata", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settingsPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Corrupt JSON must not be cached.
+	if err := os.WriteFile(settingsPath, []byte(`{invalid`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if dirs := t3CodexHomeDirs(home); len(dirs) != 0 {
+		t.Fatalf("expected no dirs on invalid JSON, got %v", dirs)
+	}
+	t3CodexHomesCache.Lock()
+	cachedCorrupt := t3CodexHomesCache.valid && t3CodexHomesCache.path == settingsPath
+	t3CodexHomesCache.Unlock()
+	if cachedCorrupt {
+		t.Fatal("invalid settings.json must not be cached")
+	}
+
+	validJSON := `{"providerInstances":{"a":{"driver":"codex","config":{"homePath":"~\\winhome"}},"b":{"driver":"codex","config":{"homePath":"~"}}}}`
+	if err := os.WriteFile(settingsPath, []byte(validJSON), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dirs := codexLogDirs("")
+	want1 := filepath.Join(home, "sessions")
+	want2 := filepath.Join(home, "winhome", "sessions")
+	found1, found2 := false, false
+	for _, d := range dirs {
+		if d == want1 {
+			found1 = true
+		}
+		if d == want2 {
+			found2 = true
+		}
+	}
+	if !found1 || !found2 {
+		t.Fatalf("codexLogDirs missing expanded dirs %q and %q: got %v", want1, want2, dirs)
+	}
+}
+
+func TestScanAntigravityCLITokenDeltaManyDBs(t *testing.T) {
+	dir := t.TempDir()
+	monthStart := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	monthEnd := monthStart.AddDate(0, 1, 0)
+	ts := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	const numDBs = 12
+	for i := 0; i < numDBs; i++ {
+		path := filepath.Join(dir, fmt.Sprintf("conv-%02d.db", i))
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`CREATE TABLE steps (metadata BLOB); CREATE TABLE gen_metadata (data BLOB);`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO steps VALUES (?)`, cliStepMetadata(ts.Unix(), &cliUsageFixture{input: 100, cached: 50, output: 25})); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO gen_metadata VALUES (?)`, protoBytesField(1, protoBytesField(19, []byte("gemini-batch")))); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got := scanAntigravityCLITokenDelta(dir, monthStart, monthEnd, time.Time{}, time.UTC)
+	want := tokenUsageTotals{
+		UncachedInputTokens: numDBs * 100,
+		CachedInputTokens:   numDBs * 50,
+		OutputTokens:        numDBs * 25,
+	}
+	if got["2026-12-10"]["gemini-batch"] != want {
+		t.Fatalf("got %+v, want %+v", got["2026-12-10"]["gemini-batch"], want)
 	}
 }
