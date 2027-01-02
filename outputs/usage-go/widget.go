@@ -330,7 +330,7 @@ func t3SnapshotLabel() string {
 // instance is running on, so a glance at the header identifies the machine
 // behind the readings. The label is a build-time constant per platform.
 func paintOSBadge(d painter) {
-	const x, y, w, h = 133, 14, 46, 15
+	const x, y, w, h = 130, 14, 42, 15
 	d.fill(x-1, y-1, w+2, h+2, rule)
 	d.fill(x, y, w, h, track)
 	d.label(osBadgeLabel, x, y, w, h, 8, 700, dimColor(), 1)
@@ -353,10 +353,10 @@ func paintDashboard(d painter, now time.Time, drawButtons bool) {
 	}
 	d.fill(0, 0, width, height, rule)
 	d.fill(1, 1, width-2, height-2, paper)
-	d.text("Usage limits", 14, 9, 116, 25, 20, 700, "Cambria", ink, 0)
+	d.text("Usage limits", 14, 9, 113, 25, 20, 700, "Cambria", ink, 0)
 	paintOSBadge(d)
 
-	d.label(statusDeep(), 183, 10, width-197, 24, 10, 600, deepSeekInk(), 2)
+	d.label(statusDeep(), 175, 10, width-189, 24, 10, 400, deepSeekInk(), 2)
 	d.line(14, 40, width-28, 2, ink)
 	paintPriorityMatrix(d, now)
 	d.line(14, 240, width-28, 1, rule)
