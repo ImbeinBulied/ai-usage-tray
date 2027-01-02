@@ -63,12 +63,10 @@ func updateTheme() {
 		paper, ink, muted = rgb(20, 22, 23), rgb(223, 225, 222), rgb(182, 185, 181)
 		rule, track = rgb(62, 66, 65), rgb(44, 47, 46)
 		over, under = rgb(198, 161, 147), rgb(155, 198, 159)
-		panel = rgb(24, 26, 27)
 	} else {
 		paper, ink, muted = rgb(245, 237, 221), rgb(38, 37, 31), rgb(87, 81, 66)
 		rule, track = rgb(185, 173, 149), rgb(222, 210, 186)
 		over, under = rgb(139, 56, 30), rgb(39, 101, 59)
-		panel = rgb(240, 232, 214)
 	}
 	repaint()
 }

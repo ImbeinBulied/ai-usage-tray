@@ -102,14 +102,78 @@ var (
 	data                                        = quotas{}
 	inbox                                       = make(chan refreshResult, 1)
 	refreshing                                  bool
+	refreshSched                                refreshSchedule
+	checking                                    refreshSelection
+	manualPending                               bool
 	lastChecked                                 time.Time
-	nextRefresh                                 time.Time
-	retryBackoff                                time.Duration
 	status                                      = "Loading usage…"
 	period, remainingPeriod, alertPeriod        string
 	lastMinute                                  int64 = -1
 	fonts                                             = map[fontKey]uintptr{}
 )
+
+type refreshSchedule struct {
+	due     [len(providers)]time.Time
+	backoff [len(providers)]time.Duration
+}
+
+func providerInterval(i int) time.Duration {
+	if providers[i].name == "Antigravity" {
+		return 5 * time.Minute
+	}
+	return time.Minute
+}
+
+func (s *refreshSchedule) start(now time.Time, manual bool) refreshSelection {
+	var selected refreshSelection
+	for i := range providers {
+		if manual || !now.Before(s.due[i]) {
+			selected[i] = true
+			s.due[i] = now.Add(providerInterval(i))
+		}
+	}
+	return selected
+}
+
+func (s *refreshSchedule) finish(now time.Time, checked, succeeded refreshSelection) {
+	for i := range providers {
+		if !checked[i] {
+			continue
+		}
+		if succeeded[i] {
+			s.backoff[i] = 0
+			s.due[i] = now.Add(providerInterval(i))
+		} else {
+			delay := 5 * time.Second
+			if s.backoff[i] > 0 {
+				delay = min(s.backoff[i]*2, providerInterval(i))
+			}
+			s.backoff[i] = delay
+			s.due[i] = now.Add(delay)
+		}
+	}
+}
+
+func (s *refreshSchedule) resetAll(at time.Time) {
+	for i := range providers {
+		s.backoff[i] = 0
+		s.due[i] = at
+	}
+}
+
+func (s refreshSchedule) next() time.Time {
+	next := s.due[0]
+	for _, due := range s.due[1:] {
+		if due.Before(next) {
+			next = due
+		}
+	}
+	return next
+}
+
+func (s refreshSchedule) nextFor(i int) time.Time {
+	return s.due[i]
+}
 
 const (
 	refreshMessage   = 0x8001
@@ -155,6 +219,7 @@ func hideHover() {
 	if hoverOpen {
 		hoverOpen = false
 		u("ShowWindow", preview, 0)
+		repositionPill()
 	}
 	u("KillTimer", launch, 2)
 }
@@ -163,6 +228,7 @@ func hideDashboard() {
 		dashboardOpen = false
 		u("KillTimer", launch, 3)
 		u("ShowWindow", dashboard, 0)
+		repositionPill()
 	}
 }
 func anchor(hwnd uintptr, ww, hh int32) {
@@ -182,7 +248,10 @@ func showDashboard() {
 	}
 	anchor(dashboard, width, height)
 	dashboardOpen = true
-	requestLiveSpeedRefresh()
+	repositionPill()
+	if !dashboardHealth {
+		requestLocalRefresh()
+	}
 	u("ShowWindow", dashboard, 5)
 	u("SetForegroundWindow", dashboard)
 	redrawn(dashboard)
@@ -197,7 +266,8 @@ func showHover() {
 	}
 	anchor(preview, hoverWidth, hoverHeight)
 	hoverOpen = true
-	requestLiveSpeedRefresh()
+	repositionPill()
+	requestLocalRefresh()
 	u("ShowWindow", preview, 4)
 	redrawn(preview)
 	u("SetTimer", launch, 2, 90, 0)
@@ -219,6 +289,7 @@ func placeButton() {
 		}
 	}
 	move(launch, x, y, iconSize, iconSize)
+	repositionPill()
 }
 
 var shapedBadge bool
@@ -289,25 +360,29 @@ func lowMemory() bool {
 	m := memoryStatus{Size: uint32(unsafe.Sizeof(memoryStatus{}))}
 	return k("GlobalMemoryStatusEx", uintptr(unsafe.Pointer(&m))) != 0 && m.AvailableCommit < 128<<20
 }
-func nextRetryDelay() time.Duration {
-	if retryBackoff <= 0 {
-		return 5 * time.Second
-	}
-	return min(retryBackoff*2, time.Minute)
-}
-func startRefresh() {
+func startRefresh(manual bool) {
 	if refreshing {
+		manualPending = manualPending || (manual && checking != allProviders)
 		return
 	}
 	now := time.Now()
-	nextRefresh = now.Add(time.Minute)
 	if lowMemory() {
-		nextRefresh = now.Add(5 * time.Second)
+		retryAt := now.Add(5 * time.Second)
+		for i := range providers {
+			if manual || !now.Before(refreshSched.due[i]) {
+				refreshSched.due[i] = retryAt
+			}
+		}
 		status = "Waiting for memory"
 		repaint()
 		return
 	}
-	markProviderChecks(allProviders, now)
+	selected := refreshSched.start(now, manual)
+	if selected == (refreshSelection{}) {
+		return
+	}
+	checking = selected
+	markProviderChecks(selected, now)
 	refreshing = true
 	status = "Refreshing…"
 	repaint()
@@ -318,7 +393,7 @@ func startRefresh() {
 				logPanic("fetchUsage goroutine", r)
 			}
 		}()
-		inbox <- fetchUsage(allProviders)
+		inbox <- fetchUsage(selected)
 		// A private proc avoids touching the UI thread's proc cache.
 		user.NewProc("PostMessageW").Call(hwnd, doneMessage, 0, 0)
 	}()
@@ -328,24 +403,26 @@ func finishRefresh() {
 	refreshing = false
 	lastChecked = time.Now()
 	applyUsage(data, result, lastChecked)
-	requestLocalRefresh()
-	recordProviderResult(allProviders, result, lastChecked)
+	if dashboardOpen || hoverOpen {
+		requestLocalRefresh()
+	}
+	refreshSched.finish(lastChecked, checking, result.Success)
+	recordProviderResult(checking, result, lastChecked)
 	var next [len(providers)]time.Time
-	if result.Success == [len(providers)]bool{true, true, true} {
-		retryBackoff = 0
-		nextRefresh = lastChecked.Add(time.Minute)
-	} else {
-		retryBackoff = nextRetryDelay()
-		nextRefresh = lastChecked.Add(retryBackoff)
-	}
 	for i := range providers {
-		next[i] = nextRefresh
+		if checking[i] {
+			next[i] = refreshSched.nextFor(i)
+		}
 	}
-	setProviderNextAttempt(allProviders, next)
+	setProviderNextAttempt(checking, next)
 	saveProviderHealth()
 	status = providerHealthSummary(lastChecked)
 	publishAlerts(evaluateAlerts(result, lastChecked))
 	repaint()
+	if manualPending {
+		manualPending = false
+		startRefresh(true)
+	}
 }
 func contextMenu() {
 	hideHover()
@@ -353,6 +430,7 @@ func contextMenu() {
 	defer u("DestroyMenu", menu)
 	u("AppendMenuW", menu, 0, 1, uintptr(unsafe.Pointer(wide("Open usage"))))
 	u("AppendMenuW", menu, 0, 6, uintptr(unsafe.Pointer(wide("Monthly tokens"))))
+	u("AppendMenuW", menu, 0, 7, uintptr(unsafe.Pointer(wide("Model speed (TPS)"))))
 	u("AppendMenuW", menu, 0, 5, uintptr(unsafe.Pointer(wide("Provider health"))))
 	u("AppendMenuW", menu, 0, 2, uintptr(unsafe.Pointer(wide("Refresh"))))
 	checkFlag := func(checked bool) uintptr {
@@ -403,9 +481,16 @@ func contextMenu() {
 		dashboardHealth = false
 		dashboardTokens = false
 		dashboardTPS = false
+		if dashboardOpen {
+			requestLocalRefresh()
+		}
 		showDashboard()
+		repaint()
 	case 2:
-		startRefresh()
+		if !refreshing && (dashboardOpen || hoverOpen) {
+			requestLocalRefresh()
+		}
+		startRefresh(true)
 	case 5:
 		dashboardHealth = true
 		dashboardTokens = false
@@ -416,6 +501,13 @@ func contextMenu() {
 		dashboardTokens = true
 		dashboardHealth = false
 		dashboardTPS = false
+		requestLocalRefresh()
+		showDashboard()
+		repaint()
+	case 7:
+		dashboardTPS = true
+		dashboardHealth = false
+		dashboardTokens = false
 		requestLocalRefresh()
 		showDashboard()
 		repaint()
@@ -473,8 +565,10 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 			case 0x1b:
 				hideDashboard()
 			case 0x74:
-				requestLocalRefresh()
-				startRefresh()
+				if !refreshing {
+					requestLocalRefresh()
+					startRefresh(true)
+				}
 
 			}
 		}
@@ -491,6 +585,7 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 					x := max(a.L, min(buttonOrigin.X+dx, a.R-iconSize))
 					y := max(a.T, min(buttonOrigin.Y+dy, a.B-iconSize))
 					move(launch, x, y, iconSize, iconSize)
+					repositionPill()
 				}
 			} else {
 				showHover()
@@ -546,18 +641,22 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 				if dashboardHealth {
 					dashboardTokens = false
 					dashboardTPS = false
+				} else {
+					requestLocalRefresh()
 				}
 				redrawn(dashboard)
 			case inRect(x, y, rect{262, actionY, 356, actionY + 20}):
-				requestLocalRefresh()
-				startRefresh()
+				if !refreshing {
+					requestLocalRefresh()
+					startRefresh(true)
+				}
 			case inRect(x, y, rect{width - 84, 8, width - 60, 30}):
 				if dashboardTokens && shiftTokenMonth(-1) {
 					requestLocalRefresh()
 					redrawn(dashboard)
 				}
 			case inRect(x, y, rect{width - 54, 8, width - 30, 30}):
-				if dashboardTokens && shiftTokenMonth(1) {
+				if dashboardTokens && tokenMonthOffset.Load() < 0 && shiftTokenMonth(1) {
 					requestLocalRefresh()
 					redrawn(dashboard)
 				}
@@ -590,8 +689,8 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 				if interval := liveSpeedPollInterval(dashboardOpen, dashboardHealth, hoverOpen); interval > 0 && now.Sub(liveTPSUpdatedAt()) >= interval {
 					requestLiveSpeedRefresh()
 				}
-				if !now.Before(nextRefresh) {
-					startRefresh()
+				if !now.Before(refreshSched.next()) {
+					startRefresh(false)
 				}
 			case 2:
 				p := cursor()
@@ -627,8 +726,7 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 		}
 	case 0x0218:
 		if hwnd == launch && (wparam == 7 || wparam == 18) {
-			retryBackoff = 0
-			nextRefresh = time.Now().Add(4 * time.Second)
+			refreshSched.resetAll(time.Now().Add(4 * time.Second))
 		}
 		return 1
 	case 0x001a:
@@ -643,7 +741,7 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 		}
 	case refreshMessage:
 		if hwnd == launch {
-			startRefresh()
+			startRefresh(true)
 		}
 		return 0
 	case doneMessage:
@@ -663,6 +761,7 @@ func wnd(hwnd uintptr, id uint32, wparam, lparam uintptr) uintptr {
 		}
 	case 0x02:
 		if hwnd == launch {
+			removeSystemAlert()
 			exitLog("WM_DESTROY on launcher -> PostQuitMessage")
 			u("PostQuitMessage", 0)
 		}
@@ -729,18 +828,14 @@ func run() {
 		exitLog("start: CreateWindowExW failed launch=%d dashboard=%d preview=%d pill=%d", launch, dashboard, preview, pill)
 		return
 	}
-	defer func() {
-		for _, font := range fonts {
-			g("DeleteObject", font)
-		}
-	}()
+	defer releasePaintResources()
 	placeButton()
 	updateDeepSeek(time.Now())
 	u("ShowWindow", launch, 4)
 	perfLog("window shown after %s", time.Since(perfStart).Round(time.Millisecond))
 	updatePill(time.Now())
 	requestLocalRefresh()
-	startRefresh()
+	startRefresh(true)
 	u("SetTimer", launch, 1, 1000, 0)
 	var msg message
 	getMessage := user.NewProc("GetMessageW")

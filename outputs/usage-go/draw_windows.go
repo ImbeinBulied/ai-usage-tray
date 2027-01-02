@@ -13,11 +13,10 @@ var (
 	rule     = rgb(185, 173, 149)
 	track    = rgb(222, 210, 186)
 	over     = rgb(139, 56, 30)
-	under    = rgb(51, 91, 68)
+	under    = rgb(39, 101, 59)
 	dark     = rgb(15, 17, 16)
 	darkRule = rgb(54, 59, 56)
 	soft     = rgb(186, 194, 188)
-	panel    = rgb(235, 226, 203)
 )
 
 type painter uintptr
@@ -35,6 +34,9 @@ func (d painter) fill(x, y, ww, hh int, c color) {
 	b := brushes[c]
 	if b == 0 {
 		b = g("CreateSolidBrush", uintptr(c))
+		if b == 0 {
+			return
+		}
 		brushes[c] = b
 	}
 	u("FillRect", uintptr(d), uintptr(unsafe.Pointer(&r)), b)
@@ -209,6 +211,7 @@ func paintBufferFor(hwnd, dc, ww, hh uintptr) *paintBuffer {
 		g("SelectObject", buf.dc, buf.previous)
 		g("DeleteObject", buf.bitmap)
 		g("DeleteDC", buf.dc)
+		delete(paintBuffers, hwnd)
 	}
 	mem := g("CreateCompatibleDC", dc)
 	if mem == 0 {
@@ -223,6 +226,29 @@ func paintBufferFor(hwnd, dc, ww, hh uintptr) *paintBuffer {
 	buf = &paintBuffer{dc: mem, bitmap: bitmap, previous: previous, ww: ww, hh: hh}
 	paintBuffers[hwnd] = buf
 	return buf
+}
+
+func releasePaintResources() {
+	for id, f := range fonts {
+		if f != 0 {
+			g("DeleteObject", f)
+		}
+		delete(fonts, id)
+	}
+	for c, b := range brushes {
+		if b != 0 {
+			g("DeleteObject", b)
+		}
+		delete(brushes, c)
+	}
+	for hwnd, buf := range paintBuffers {
+		if buf != nil {
+			g("SelectObject", buf.dc, buf.previous)
+			g("DeleteObject", buf.bitmap)
+			g("DeleteDC", buf.dc)
+		}
+		delete(paintBuffers, hwnd)
+	}
 }
 
 func paintWindow(hwnd uintptr) {

@@ -7,6 +7,7 @@ import (
 
 const (
 	notifyAdd     = 0
+	notifyModify  = 1
 	notifyDelete  = 2
 	notifyInfo    = 0x10
 	notifyIcon    = 0x2
@@ -16,7 +17,10 @@ const (
 	alertTimerID  = 5
 )
 
-var shell = syscall.NewLazyDLL("shell32.dll")
+var (
+	shell           = syscall.NewLazyDLL("shell32.dll")
+	alertIconActive bool
+)
 
 type notifyIconData struct {
 	Size            uint32
@@ -57,14 +61,29 @@ func showSystemAlert(title, body string) {
 	copyUTF16(notification.Tip[:], "AI Usage Tray")
 	copyUTF16(notification.InfoTitle[:], title)
 	copyUTF16(notification.Info[:], body)
-	r, _, _ := shell.NewProc("Shell_NotifyIconW").Call(
-		notifyAdd,
+	action := uintptr(notifyAdd)
+	if alertIconActive {
+		action = notifyModify
+	}
+	notifyProc := shell.NewProc("Shell_NotifyIconW")
+	r, _, _ := notifyProc.Call(
+		action,
 		uintptr(unsafe.Pointer(&notification)),
 	)
+	if r == 0 && alertIconActive {
+		// Explorer may have restarted and dropped the icon; retry with NIM_ADD.
+		r, _, _ = notifyProc.Call(
+			notifyAdd,
+			uintptr(unsafe.Pointer(&notification)),
+		)
+	}
 	if r == 0 {
+		alertIconActive = false
+		u("KillTimer", launch, alertTimerID)
 		u("MessageBeep", 0x30)
 		return
 	}
+	alertIconActive = true
 	u("SetTimer", launch, alertTimerID, 12000, 0)
 }
 
@@ -72,6 +91,11 @@ func removeSystemAlert() {
 	if launch == 0 {
 		return
 	}
+	u("KillTimer", launch, alertTimerID)
+	if !alertIconActive {
+		return
+	}
+	alertIconActive = false
 	notification := notifyIconData{
 		Size:   uint32(unsafe.Sizeof(notifyIconData{})),
 		Window: launch,
