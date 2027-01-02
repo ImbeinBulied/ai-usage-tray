@@ -829,6 +829,7 @@ func run() {
 		return
 	}
 	defer releasePaintResources()
+	defer closeCodexClient()
 	placeButton()
 	updateDeepSeek(time.Now())
 	u("ShowWindow", launch, 4)
@@ -857,6 +858,7 @@ func run() {
 }
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--check-providers" {
+		defer closeCodexClient()
 		k("AttachConsole", 0xffffffff)
 		checkProviders()
 		return

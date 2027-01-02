@@ -22,6 +22,7 @@ const trayTitle = "AI Usage Tray"
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--check-providers" {
+		defer closeCodexClient()
 		checkProviders()
 		return
 	}
@@ -54,7 +55,7 @@ func main() {
 	// localRefreshDoneCh fires.
 	requestLocalRefresh()
 	systray.SetTitle(trayTitle)
-	systray.Run(runTray, nil)
+	systray.Run(runTray, closeCodexClient)
 }
 
 func trayIcon(ink imagecolor.Color) []byte {
