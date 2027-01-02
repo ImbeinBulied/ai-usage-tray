@@ -135,3 +135,32 @@ func TestProviderSourceDetectsT3Snapshot(t *testing.T) {
 		t.Fatalf("expected live source, got %q", got)
 	}
 }
+
+func TestProviderAlertsFireDuringRepeatedT3FallbackOutage(t *testing.T) {
+	old := providerStatus
+	t.Cleanup(func() { providerStatus = old })
+	providerStatus = [len(providers)]providerHealth{}
+
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	settings := alertPreferences{Enabled: true, ProviderErrors: true}
+	sent := map[string]time.Time{}
+	selected := refreshSelection{false, true, false}
+	result := refreshResult{
+		Data: quotas{
+			"OpenCode Go/Monthly": {Left: 40, Reset: now.Add(48 * time.Hour), CheckedAt: now.Add(-5 * time.Minute)},
+		},
+	}
+	result.Errors[1] = "HTTP 503"
+
+	for attempt := 0; attempt < providerAlertMinConsecutiveFailures-1; attempt++ {
+		recordProviderResult(selected, result, now.Add(time.Duration(attempt)*time.Minute))
+		if alerts := providerAlerts(settings, result, providerStatus, now.Add(time.Duration(attempt)*time.Minute), sent); len(alerts) != 0 {
+			t.Fatalf("attempt %d: expected no alert yet, got %+v", attempt+1, alerts)
+		}
+	}
+	recordProviderResult(selected, result, now.Add(2*time.Minute))
+	alerts := providerAlerts(settings, result, providerStatus, now.Add(2*time.Minute), sent)
+	if len(alerts) != 1 || alerts[0].Title != "OpenCode Go unavailable" {
+		t.Fatalf("expected provider outage alert despite T3 fallback, got %+v", alerts)
+	}
+}

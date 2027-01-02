@@ -632,3 +632,61 @@ func TestOpenCodeMonthlyWindowSpansCalendarDays(t *testing.T) {
 		}
 	}
 }
+
+func TestAllocationDaysToleratesResetJitter(t *testing.T) {
+	reset := time.Date(2026, 12, 20, 4, 21, 30, 0, time.UTC)
+	for _, tc := range []struct {
+		name   string
+		length time.Duration
+		want   int
+	}{
+		{"exact week", 7 * allocationDay, 7},
+		{"week plus 1s jitter", 7*allocationDay + time.Second, 7},
+		{"week minus 1s jitter", 7*allocationDay - time.Second, 7},
+		{"week plus 30m jitter", 7*allocationDay + 30*time.Minute, 7},
+		{"month plus 2s jitter", 30*allocationDay + 2*time.Second, 30},
+		{"short multi-hour window floors to 1 day", 6 * time.Hour, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := reset.Add(-tc.length).Add(time.Hour)
+			q := quota{Left: 95, Reset: reset, Length: tc.length}
+			_, days, ok := q.allocationBlock(now)
+			if !ok || days != tc.want {
+				t.Fatalf("allocationBlock(%v): got days=%d ok=%v, want days=%d", tc.length, days, ok, tc.want)
+			}
+			budget, ok := q.allowance(now)
+			if !ok || math.Abs(budget.perDay-100.0/float64(tc.want)) > 1e-9 {
+				t.Fatalf("allowance(%v): got perDay=%.6f ok=%v, want %.6f", tc.length, budget.perDay, ok, 100.0/float64(tc.want))
+			}
+		})
+	}
+
+	// In the final sub-second of a 168h0m1s window, day must clamp to 6 (not 7).
+	jittered := quota{Left: 10, Reset: reset, Length: 7*allocationDay + time.Second}
+	day, days, ok := jittered.allocationBlock(reset.Add(-500 * time.Millisecond))
+	if !ok || days != 7 || day != 6 {
+		t.Fatalf("final second of jittered week: got day=%d days=%d ok=%v, want day=6 days=7", day, days, ok)
+	}
+}
+
+func TestPaceFileGuardedWhenPositionFileEmpty(t *testing.T) {
+	origPos, origPlans := positionFile, plans
+	t.Cleanup(func() {
+		positionFile = origPos
+		plans = origPlans
+	})
+	positionFile = ""
+	plans = map[string]pacePlan{}
+
+	if got := paceFile(); got != "" {
+		t.Fatalf("paceFile() with empty positionFile = %q, want empty", got)
+	}
+	// Must not panic or write pace-plans.json in the working directory.
+	loadPacePlans()
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	updates := quotas{"Codex/Weekly": {Left: 90, Reset: now.Add(6 * allocationDay), Length: week}}
+	rememberPacePlans(updates, now)
+	if updates["Codex/Weekly"].Plan == nil {
+		t.Fatal("expected in-memory pace plan to still be computed when positionFile is empty")
+	}
+}

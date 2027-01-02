@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -95,6 +97,7 @@ func discoverAntigravityAccounts(home string) []antigravityAccount {
 		hash := antigravityInstanceHash(id)
 		if cfg.Enabled != nil && !*cfg.Enabled {
 			disabledHashes[hash] = true
+			claimedCaches[id] = true
 			continue
 		}
 		acpDir := filepath.Join(root, hash, "antigravity-acp")
@@ -179,7 +182,54 @@ func antigravitySavedAccessToken(path string, now time.Time) string {
 	return stored.Token.AccessToken
 }
 
+var antigravityTempCleanupOnce sync.Once
+
+func cleanupStaleAntigravityTempDirs(tempDir string, now time.Time) {
+	entries, err := os.ReadDir(tempDir)
+	if err != nil {
+		return
+	}
+	cutoff := now.Add(-time.Hour)
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "usage-tray-agy-") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			_ = os.RemoveAll(filepath.Join(tempDir, entry.Name()))
+		}
+	}
+}
+
+func persistRefreshedAntigravityToken(tokenPath, tempTokenPath string, original []byte) {
+	updated, err := os.ReadFile(tempTokenPath)
+	if err != nil || len(updated) == 0 || bytes.Equal(updated, original) || !json.Valid(updated) {
+		return
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(tokenPath), ".antigravity-oauth-token-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		return
+	}
+	_, writeErr := tmp.Write(updated)
+	closeErr := tmp.Close()
+	if writeErr == nil && closeErr == nil {
+		_ = os.Rename(tmpName, tokenPath)
+	}
+}
+
 func antigravityCLI(tokenPath string) (quotas, error) {
+	antigravityTempCleanupOnce.Do(func() {
+		cleanupStaleAntigravityTempDirs(os.TempDir(), time.Now())
+	})
 	binary := os.Getenv("ANTIGRAVITY_USAGE_BIN")
 	if binary == "" {
 		binary = "agy"
@@ -203,13 +253,15 @@ func antigravityCLI(tokenPath string) (quotas, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "antigravity-oauth-token"), token, 0600); err != nil {
+	tempTokenPath := filepath.Join(dir, "antigravity-oauth-token")
+	if err := os.WriteFile(tempTokenPath, token, 0600); err != nil {
 		return nil, err
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "usage", "--json")
+	cmd.WaitDelay = 2 * time.Second
 	hideCommandWindow(cmd)
 	cmd.Dir = home
 	for _, entry := range os.Environ() {
@@ -229,7 +281,9 @@ func antigravityCLI(tokenPath string) (quotas, error) {
 		// This short-lived quota check benefits more from a smaller heap
 		// than from using all the CPU cores available to the CLI.
 		"GOMAXPROCS=2", "GOGC=35", "GOMEMLIMIT=80MiB")
-	return runAntigravityUsage(cmd, cancel)
+	result, runErr := runAntigravityUsage(cmd, cancel)
+	persistRefreshedAntigravityToken(tokenPath, tempTokenPath, token)
+	return result, runErr
 }
 
 // antigravityCLIDirect runs `agy usage` with the user's own environment and
@@ -248,6 +302,7 @@ func antigravityCLIDirect() (quotas, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "usage", "--json")
+	cmd.WaitDelay = 2 * time.Second
 	hideCommandWindow(cmd)
 	// Keep the short-lived child bounded like the isolated-T3 path; the
 	// user's login (keyring/file) is untouched by these variables.
@@ -339,7 +394,8 @@ func addAntigravityQuota(out quotas, id, group, label, window, resetTime string,
 	}
 	key := "Antigravity/" + group + "/" + label
 	q := quota{Left: limit(100 * remaining), Reset: reset, Length: length}
-	if previous, ok := out[key]; !ok || q.Left < previous.Left || (q.Left == previous.Left && q.Reset.Before(previous.Reset)) {
+	if previous, ok := out[key]; !ok || q.Left < previous.Left ||
+		(q.Left == previous.Left && !q.Reset.IsZero() && (previous.Reset.IsZero() || q.Reset.Before(previous.Reset))) {
 		out[key] = q
 	}
 }

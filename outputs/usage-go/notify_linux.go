@@ -1,20 +1,25 @@
 package main
 
 import (
+	"context"
 	"os/exec"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 )
 
 func showSystemAlert(title, body string) {
 	go func() {
+		dbusCtx, dbusCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer dbusCancel()
 		connection, err := dbus.SessionBus()
 		if err == nil {
 			notifications := connection.Object(
 				"org.freedesktop.Notifications",
 				"/org/freedesktop/Notifications",
 			)
-			call := notifications.Call(
+			call := notifications.CallWithContext(
+				dbusCtx,
 				"org.freedesktop.Notifications.Notify",
 				0,
 				"AI Usage Tray",
@@ -32,6 +37,10 @@ func showSystemAlert(title, body string) {
 				return
 			}
 		}
-		_ = exec.Command("notify-send", "-a", "AI Usage Tray", title, body).Run()
+		cmdCtx, cmdCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cmdCancel()
+		cmd := exec.CommandContext(cmdCtx, "notify-send", "-a", "AI Usage Tray", "--", title, body)
+		cmd.WaitDelay = 2 * time.Second
+		_ = cmd.Run()
 	}()
 }

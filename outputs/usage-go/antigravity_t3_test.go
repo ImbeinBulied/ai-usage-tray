@@ -1,13 +1,22 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
 
+func setT3Now(t *testing.T, now time.Time) {
+	t.Helper()
+	orig := t3Now
+	t3Now = func() time.Time { return now }
+	t.Cleanup(func() { t3Now = orig })
+}
+
 func TestAntigravityT3Cache(t *testing.T) {
+	setT3Now(t, time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC))
 	home := t.TempDir()
 	dir := filepath.Join(home, ".t3", "caches")
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -63,6 +72,7 @@ func TestAntigravityT3Cache(t *testing.T) {
 }
 
 func TestAntigravityMultiAccountSeparatesProAndFreeAccounts(t *testing.T) {
+	setT3Now(t, time.Date(2026, 12, 18, 16, 0, 0, 0, time.UTC))
 	home := t.TempDir()
 	rejectLiveCredentials(t, home)
 	t.Setenv("ANTIGRAVITY_USAGE_BIN", filepath.Join(home, "missing-agy"))
@@ -193,5 +203,118 @@ func TestMergeAntigravityAccountsPrefersProAndDisambiguatesLabels(t *testing.T) 
 	if merged["Antigravity/alex@first.com/Gemini/Weekly"].Left != 80 ||
 		merged["Antigravity/alex@second.com/Gemini/Weekly"].Left != 60 {
 		t.Fatalf("expected colliding email local parts to fall back to full email, got %+v", merged)
+	}
+}
+
+func TestAntigravityT3CacheIgnoresExpiredWindowsAndSnapshots(t *testing.T) {
+	home := t.TempDir()
+	caches := filepath.Join(home, ".t3", "caches")
+	if err := os.MkdirAll(caches, 0700); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := `{
+		"auth":{"status":"authenticated"},
+		"usageLimits":{"checkedAt":"2026-12-04T23:59:00Z","windows":[
+			{"label":"Gemini Models · 5-hour","usedPercent":90,"resetsAt":"2026-12-05T03:00:00Z","windowDurationMins":300},
+			{"label":"Gemini Models · Weekly","usedPercent":20,"resetsAt":"2026-12-11T00:00:00Z","windowDurationMins":10080}
+		]}
+	}`
+	if err := os.WriteFile(filepath.Join(caches, "antigravity.json"), []byte(snapshot), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Between 5h reset and weekly reset: 5h is filtered out, weekly remains.
+	setT3Now(t, time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC))
+	partial, err := antigravityT3Cache(home)
+	if err != nil {
+		t.Fatalf("expected active weekly window to survive, got err=%v", err)
+	}
+	if _, ok := partial["Antigravity/Gemini/5h"]; ok {
+		t.Fatalf("expected expired 5h window to be filtered out, got %+v", partial)
+	}
+	if got, ok := partial["Antigravity/Gemini/Weekly"]; !ok || got.Left != 80 {
+		t.Fatalf("expected active weekly window, got %+v", partial)
+	}
+
+	// After both windows expire: T3 snapshot must be rejected completely.
+	setT3Now(t, time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC))
+	if got, err := antigravityT3Cache(home); err == nil {
+		t.Fatalf("expected all-expired T3 snapshot to be rejected, got %+v", got)
+	}
+}
+
+func TestMergeAntigravityAccountsKeepsSecondaryScopedWhenPrimaryFails(t *testing.T) {
+	antigravityPrimaryMu.Lock()
+	origPrimary := antigravityLastPrimary
+	antigravityLastPrimary = ""
+	antigravityPrimaryMu.Unlock()
+	t.Cleanup(func() {
+		antigravityPrimaryMu.Lock()
+		antigravityLastPrimary = origPrimary
+		antigravityPrimaryMu.Unlock()
+	})
+
+	// Default "antigravity" primary fails while secondary succeeds:
+	// secondary must NOT be promoted to unprefixed "Antigravity/...".
+	merged, err := mergeAntigravityAccounts([]antigravityAccountResult{
+		{
+			account: antigravityAccount{instanceID: "antigravity", email: "pro@example.com"},
+			err:     errors.New("primary auth expired"),
+		},
+		{
+			account: antigravityAccount{instanceID: "antigravity_2", displayName: "Antigravity_sam", email: "free@example.com"},
+			quotas: quotas{
+				"Antigravity/Gemini/Weekly": {Left: 80, Length: week},
+				"Antigravity/Gemini/5h":     {Left: 95, Length: 5 * time.Hour},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, promoted := merged["Antigravity/Gemini/Weekly"]; promoted {
+		t.Fatalf("secondary account was wrongly promoted to primary slot: %+v", merged)
+	}
+	if got := merged["Antigravity/sam/Gemini/Weekly"]; got.Left != 80 {
+		t.Fatalf("expected secondary to remain under Antigravity/sam/Gemini/Weekly, got %+v", merged)
+	}
+
+	// Custom Pro primary remembered from an all-success poll fails on the next
+	// poll while a secondary succeeds: secondary stays scoped.
+	_, err = mergeAntigravityAccounts([]antigravityAccountResult{
+		{
+			account: antigravityAccount{instanceID: "antigravity_pro", displayName: "Work", email: "work@example.com"},
+			quotas: quotas{
+				"Antigravity/Claude & GPT/Weekly": {Left: 70, Length: week},
+				"Antigravity/Gemini/Weekly":       {Left: 40, Length: week},
+			},
+		},
+		{
+			account: antigravityAccount{instanceID: "antigravity_free", displayName: "Personal", email: "me@example.com"},
+			quotas:  quotas{"Antigravity/Gemini/Weekly": {Left: 90, Length: week}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	afterOutage, err := mergeAntigravityAccounts([]antigravityAccountResult{
+		{
+			account: antigravityAccount{instanceID: "antigravity_pro", displayName: "Work", email: "work@example.com"},
+			err:     errors.New("timeout"),
+		},
+		{
+			account: antigravityAccount{instanceID: "antigravity_free", displayName: "Personal", email: "me@example.com"},
+			quotas:  quotas{"Antigravity/Gemini/Weekly": {Left: 85, Length: week}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, promoted := afterOutage["Antigravity/Gemini/Weekly"]; promoted {
+		t.Fatalf("secondary account was promoted when remembered Pro primary failed: %+v", afterOutage)
+	}
+	if got := afterOutage["Antigravity/Personal/Gemini/Weekly"]; got.Left != 85 {
+		t.Fatalf("expected Personal secondary to stay scoped, got %+v", afterOutage)
 	}
 }

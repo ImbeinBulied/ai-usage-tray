@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -31,6 +32,15 @@ type refreshSelection [len(providers)]bool
 
 var allProviders = refreshSelection{true, true, true}
 
+func hasLiveQuota(q quotas) bool {
+	for _, item := range q {
+		if item.CheckedAt.IsZero() {
+			return true
+		}
+	}
+	return false
+}
+
 func fetchUsage(selected refreshSelection) refreshResult {
 	start := time.Now()
 	defer func() { perfLog("provider refresh %s", time.Since(start).Round(time.Millisecond)) }()
@@ -45,19 +55,30 @@ func fetchUsage(selected refreshSelection) refreshResult {
 		go func(i int, fetch func() (quotas, error)) {
 			defer wg.Done()
 			q, err := fetch()
-			if err == nil {
-				results[i] = q
-				out.Success[i] = true
-			} else {
+			if err != nil {
 				out.Errors[i] = err.Error()
+				return
 			}
+			fallbackErr := t3FallbackError(q)
+			q = filterExpiredT3Quotas(q, t3Now())
+			if len(q) == 0 {
+				if fallbackErr != "" {
+					out.Errors[i] = fallbackErr
+				} else {
+					out.Errors[i] = providers[i].name + " limits unavailable"
+				}
+				return
+			}
+			results[i] = q
+			if fallbackErr != "" && !hasLiveQuota(q) {
+				out.Errors[i] = fallbackErr
+				return
+			}
+			out.Success[i] = true
 		}(i, provider.fetch)
 	}
 	wg.Wait()
 	for i := range providers {
-		if !out.Success[i] {
-			continue
-		}
 		for key, value := range results[i] {
 			out.Data[key] = value
 		}
@@ -164,13 +185,13 @@ func hasFresherScopeData(data quotas, prefix, scope string, snapshotTime, now ti
 func applyUsage(data quotas, result refreshResult, now time.Time) {
 	filtered := make(quotas, len(result.Data))
 	for key, value := range result.Data {
+		if !value.CheckedAt.IsZero() && !value.Reset.IsZero() && !value.Reset.After(now) {
+			continue
+		}
 		filtered[key] = value
 	}
 	anySuccess := false
 	for i, provider := range providers {
-		if !result.Success[i] {
-			continue
-		}
 		prefix := provider.name + "/"
 		scopes := map[string]bool{}
 		for key := range filtered {
@@ -178,11 +199,12 @@ func applyUsage(data quotas, result refreshResult, now time.Time) {
 				scopes[quotaScope(prefix, key)] = true
 			}
 		}
-		skippedScopes := map[string]bool{}
-		accepted := false
+		if !result.Success[i] && len(scopes) == 0 {
+			continue
+		}
+		acceptedScopes := map[string]bool{}
 		for scope := range scopes {
 			if snapshotTime, snapshotOnly := scopeSnapshotTime(filtered, prefix, scope); snapshotOnly && hasFresherScopeData(data, prefix, scope, snapshotTime, now) {
-				skippedScopes[scope] = true
 				for key := range filtered {
 					if strings.HasPrefix(key, prefix) && quotaScope(prefix, key) == scope {
 						delete(filtered, key)
@@ -190,14 +212,14 @@ func applyUsage(data quotas, result refreshResult, now time.Time) {
 				}
 				continue
 			}
-			accepted = true
+			acceptedScopes[scope] = true
 		}
-		if !accepted {
+		if len(acceptedScopes) == 0 {
 			continue
 		}
 		anySuccess = true
 		for key := range data {
-			if strings.HasPrefix(key, prefix) && !skippedScopes[quotaScope(prefix, key)] {
+			if strings.HasPrefix(key, prefix) && acceptedScopes[quotaScope(prefix, key)] {
 				delete(data, key)
 			}
 		}
@@ -223,9 +245,17 @@ func checkProviders() {
 		}(i, provider.fetch)
 	}
 	wg.Wait()
+	now := t3Now()
 	var lines []string
 	for i, provider := range providers {
 		q, err := results[i], errs[i]
+		if err == nil {
+			fallbackErr := t3FallbackError(q)
+			q = filterExpiredT3Quotas(q, now)
+			if len(q) == 0 && fallbackErr != "" {
+				err = errors.New(fallbackErr)
+			}
+		}
 		line := fmt.Sprintf("%s: %d windows", provider.name, len(q))
 		if err != nil {
 			line += " (unavailable)"

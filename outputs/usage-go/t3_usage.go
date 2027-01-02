@@ -8,14 +8,51 @@ import (
 	"time"
 )
 
+// t3Now is the clock used to reject expired T3 fallback windows; tests can
+// override it to evaluate historical snapshots deterministically.
+var t3Now = time.Now
+
+func markT3FallbackError(q quotas, liveErr error) quotas {
+	if liveErr == nil || len(q) == 0 {
+		return q
+	}
+	msg := liveErr.Error()
+	out := make(quotas, len(q))
+	for key, item := range q {
+		item.fallbackErr = msg
+		out[key] = item
+	}
+	return out
+}
+
+func t3FallbackError(q quotas) string {
+	for _, item := range q {
+		if item.fallbackErr != "" {
+			return item.fallbackErr
+		}
+	}
+	return ""
+}
+
+func filterExpiredT3Quotas(q quotas, now time.Time) quotas {
+	out := make(quotas, len(q))
+	for key, item := range q {
+		if !item.CheckedAt.IsZero() && !item.Reset.IsZero() && !item.Reset.After(now) {
+			continue
+		}
+		out[key] = item
+	}
+	return out
+}
+
 // Keep the live error if no authenticated T3 snapshot can be read.
 func t3Fallback(result quotas, liveErr error, readCache func(string) (quotas, error)) (quotas, error) {
 	if liveErr == nil {
 		return result, nil
 	}
 	if home, err := os.UserHomeDir(); err == nil {
-		if cached, err := readCache(home); err == nil {
-			return cached, nil
+		if cached, err := readCache(home); err == nil && len(cached) > 0 {
+			return markT3FallbackError(cached, liveErr), nil
 		}
 	}
 	return nil, liveErr
@@ -63,9 +100,13 @@ func antigravityT3CacheFor(home, provider string) (quotas, error) {
 	if err != nil {
 		return nil, err
 	}
+	now := t3Now()
 	out := quotas{}
 	for _, window := range snapshot.Windows {
 		if window.UsedPercent == nil {
+			continue
+		}
+		if !window.ResetsAt.IsZero() && !window.ResetsAt.After(now) {
 			continue
 		}
 		name, period, _ := strings.Cut(window.Label, " · ")
@@ -128,4 +169,16 @@ func openCodeT3Cache(home string) (quotas, error) {
 		return nil, errors.New("OpenCode Go limits unavailable")
 	}
 	return out, nil
+}
+
+func openCodeT3CacheAt(home string, now time.Time) (quotas, error) {
+	q, err := openCodeT3Cache(home)
+	if err != nil {
+		return nil, err
+	}
+	q = filterExpiredT3Quotas(q, now)
+	if len(q) == 0 {
+		return nil, errors.New("OpenCode Go limits unavailable")
+	}
+	return q, nil
 }

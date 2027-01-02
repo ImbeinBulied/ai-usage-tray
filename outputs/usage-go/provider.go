@@ -21,11 +21,12 @@ import (
 )
 
 type quota struct {
-	Left      float64
-	Reset     time.Time
-	Length    time.Duration
-	Plan      *pacePlan
-	CheckedAt time.Time
+	Left        float64
+	Reset       time.Time
+	Length      time.Duration
+	Plan        *pacePlan
+	CheckedAt   time.Time
+	fallbackErr string
 }
 type quotas map[string]quota
 
@@ -84,43 +85,97 @@ func apiContext(ctx context.Context, method, address, auth, content, agent strin
 }
 
 type codexSession struct {
-	mu     sync.Mutex
-	cmd    *exec.Cmd
-	in     io.WriteCloser
-	lines  chan []byte
-	done   chan struct{}
-	nextID int
+	mu        sync.Mutex
+	cmd       *exec.Cmd
+	in        io.WriteCloser
+	lines     chan []byte
+	done      chan struct{}
+	stop      chan struct{}
+	startedAt time.Time
+	nextID    int
 }
 
 var codexClient codexSession
 
+// codexMaxSessionAge bounds how long a persistent codex app-server child is
+// reused before being recycled so its RSS cannot grow unbounded.
+var codexMaxSessionAge = time.Hour
+
+func closeCodexClient() {
+	codexClient.mu.Lock()
+	defer codexClient.mu.Unlock()
+	codexClient.resetLocked()
+}
+
 func (s *codexSession) resetLocked() {
+	hadStop := s.stop != nil
+	if s.stop != nil {
+		close(s.stop)
+		s.stop = nil
+	}
 	if s.in != nil {
 		_ = s.in.Close()
 		s.in = nil
 	}
-	if s.cmd != nil {
-		if s.cmd.Process != nil {
-			_ = s.cmd.Process.Kill()
+	if s.cmd != nil && s.cmd.Process != nil {
+		_ = s.cmd.Process.Kill()
+	}
+	if hadStop && s.done != nil {
+		select {
+		case <-s.done:
+		case <-time.After(2 * time.Second):
 		}
+	}
+	if s.cmd != nil {
 		_ = s.cmd.Wait()
 		s.cmd = nil
 	}
 	s.lines = nil
 	s.done = nil
+	s.startedAt = time.Time{}
 	s.nextID = 0
+}
+
+func (s *codexSession) drainStaleLinesLocked(lastID int) {
+	if s.lines == nil {
+		return
+	}
+	var keep [][]byte
+	for n := len(s.lines); n > 0; n-- {
+		select {
+		case line := <-s.lines:
+			var m struct{ ID int }
+			if json.Unmarshal(line, &m) == nil && m.ID > lastID {
+				keep = append(keep, line)
+			}
+		default:
+			n = 0
+		}
+	}
+	for _, line := range keep {
+		select {
+		case s.lines <- line:
+		default:
+		}
+	}
 }
 
 func (s *codexSession) startLocked() error {
 	if s.cmd != nil {
+		expired := !s.startedAt.IsZero() && codexMaxSessionAge > 0 && time.Since(s.startedAt) >= codexMaxSessionAge
 		select {
 		case <-s.done:
 			s.resetLocked()
 		default:
-			return nil
+			if expired {
+				s.resetLocked()
+			} else {
+				return nil
+			}
 		}
 	}
 	cmd := codexCommand(context.Background())
+	cmd.WaitDelay = 2 * time.Second
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -136,13 +191,18 @@ func (s *codexSession) startLocked() error {
 	}
 	lines := make(chan []byte, 32)
 	done := make(chan struct{})
+	stop := make(chan struct{})
 	go func() {
 		defer close(done)
 		scan := bufio.NewScanner(out)
 		scan.Buffer(make([]byte, 8192), 1<<20)
 		for scan.Scan() {
 			b := append([]byte(nil), scan.Bytes()...)
-			lines <- b
+			select {
+			case lines <- b:
+			case <-stop:
+				return
+			}
 		}
 	}()
 	for _, message := range []string{
@@ -150,9 +210,14 @@ func (s *codexSession) startLocked() error {
 		"{\"method\":\"initialized\",\"params\":{}}",
 	} {
 		if _, err = fmt.Fprintln(in, message); err != nil {
+			close(stop)
 			_ = in.Close()
 			if cmd.Process != nil {
 				_ = cmd.Process.Kill()
+			}
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
 			}
 			_ = cmd.Wait()
 			return err
@@ -162,6 +227,8 @@ func (s *codexSession) startLocked() error {
 	s.in = in
 	s.lines = lines
 	s.done = done
+	s.stop = stop
+	s.startedAt = time.Now()
 	s.nextID = 1
 	return nil
 }
@@ -178,6 +245,7 @@ func (s *codexSession) readRateLimits(timeout time.Duration) (quotas, error) {
 		if err := s.startLocked(); err != nil {
 			return nil, err
 		}
+		s.drainStaleLinesLocked(s.nextID)
 		s.nextID++
 		reqID := s.nextID
 		if _, err := fmt.Fprintf(s.in, "{\"id\":%d,\"method\":\"account/rateLimits/read\"}\n", reqID); err != nil {
@@ -334,6 +402,10 @@ func cachedKeyFile(path string, read func() (string, error)) (string, error) {
 		openCodeKeyCache.size == info.Size() && openCodeKeyCache.mod == info.ModTime().UnixNano() {
 		return openCodeKeyCache.value, nil
 	}
+	if statErr != nil && openCodeKeyCache.path == path {
+		openCodeKeyCache.path = ""
+		openCodeKeyCache.value = ""
+	}
 	value, err := read()
 	if err != nil {
 		return "", err
@@ -364,8 +436,13 @@ func openCodeGoKey() (string, error) {
 		path := filepath.Join(dataHome, "opencode", "auth.json")
 		return cachedKeyFile(path, func() (string, error) {
 			var auth map[string]struct{ Key string }
-			_ = readJSON(path, &auth)
-			return auth["opencode-go"].Key, nil
+			if err := readJSON(path, &auth); err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					return "", nil
+				}
+				return "", err
+			}
+			return strings.TrimSpace(auth["opencode-go"].Key), nil
 		})
 	}
 	return "", nil
@@ -438,6 +515,9 @@ type antigravityAccountResult struct {
 }
 
 func antigravity() (quotas, error) {
+	antigravityTempCleanupOnce.Do(func() {
+		cleanupStaleAntigravityTempDirs(os.TempDir(), time.Now())
+	})
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
@@ -470,7 +550,7 @@ func fetchAntigravityAccount(home string, account antigravityAccount) (quotas, e
 	}
 	if account.cacheName != "" {
 		if cached, cacheErr := antigravityT3CacheFor(home, account.cacheName); cacheErr == nil {
-			return cached, nil
+			return markT3FallbackError(cached, err), nil
 		}
 	}
 	return nil, err
@@ -655,34 +735,83 @@ func antigravityAccountLabels(accounts []antigravityAccount) []string {
 	return labels
 }
 
+var (
+	antigravityPrimaryMu   sync.Mutex
+	antigravityLastPrimary string
+)
+
 func mergeAntigravityAccounts(results []antigravityAccountResult) (quotas, error) {
-	var okResults []antigravityAccountResult
+	var okCount int
 	var firstErr error
 	for _, r := range results {
 		if r.err == nil && len(r.quotas) > 0 {
-			okResults = append(okResults, r)
+			okCount++
 		} else if firstErr == nil && r.err != nil {
 			firstErr = r.err
 		}
 	}
-	if len(okResults) == 0 {
+	if okCount == 0 {
 		if firstErr != nil {
 			return nil, firstErr
 		}
 		return nil, errors.New("Antigravity limits unavailable")
 	}
-	primaryIdx := 0
-	for i := 1; i < len(okResults); i++ {
-		if antigravityPreferredPrimary(okResults[i], okResults[primaryIdx]) {
-			primaryIdx = i
+
+	primaryIdx := -1
+	if okCount == len(results) {
+		primaryIdx = 0
+		for i := 1; i < len(results); i++ {
+			if antigravityPreferredPrimary(results[i], results[primaryIdx]) {
+				primaryIdx = i
+			}
+		}
+		if id := results[primaryIdx].account.instanceID; id != "" {
+			antigravityPrimaryMu.Lock()
+			antigravityLastPrimary = id
+			antigravityPrimaryMu.Unlock()
+		}
+	} else {
+		antigravityPrimaryMu.Lock()
+		lastPrimary := antigravityLastPrimary
+		antigravityPrimaryMu.Unlock()
+
+		if lastPrimary != "" {
+			for i, r := range results {
+				if r.account.instanceID == lastPrimary {
+					primaryIdx = i
+					break
+				}
+			}
+		}
+		if primaryIdx < 0 {
+			for i, r := range results {
+				if r.account.instanceID == "antigravity" {
+					primaryIdx = i
+					break
+				}
+			}
+		}
+		if primaryIdx < 0 {
+			primaryIdx = 0
+			for i := 1; i < len(results); i++ {
+				if results[i].account.instanceID < results[primaryIdx].account.instanceID ||
+					(results[i].account.instanceID == results[primaryIdx].account.instanceID &&
+						results[i].account.email < results[primaryIdx].account.email) {
+					primaryIdx = i
+				}
+			}
 		}
 	}
+
 	out := make(quotas)
-	for key, q := range okResults[primaryIdx].quotas {
-		out[key] = q
+	if primary := results[primaryIdx]; primary.err == nil && len(primary.quotas) > 0 {
+		for key, q := range primary.quotas {
+			out[key] = q
+		}
 	}
+
 	var secondaries []antigravityAccountResult
-	for i, r := range okResults {
+	for i, r := range results {
 		if i != primaryIdx {
 			secondaries = append(secondaries, r)
 		}
@@ -699,6 +828,9 @@ func mergeAntigravityAccounts(results []antigravityAccountResult) (quotas, error
 	}
 	labels := antigravityAccountLabels(secAccounts)
 	for i, r := range secondaries {
+		if r.err != nil || len(r.quotas) == 0 {
+			continue
+		}
 		label := labels[i]
 		for key, q := range r.quotas {
 			rest := strings.TrimPrefix(key, "Antigravity/")

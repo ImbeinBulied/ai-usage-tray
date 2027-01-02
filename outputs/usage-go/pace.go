@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -71,6 +72,14 @@ type pacePlan struct {
 	LastSeen                      time.Time
 }
 
+func allocationDays(length time.Duration) int {
+	days := int(math.Round(length.Hours() / 24))
+	if days < 1 {
+		return 1
+	}
+	return days
+}
+
 func (q quota) allocationBlock(now time.Time) (day, days int, ok bool) {
 	if q.Length <= 5*time.Hour || !q.Reset.After(now) {
 		return 0, 0, false
@@ -79,7 +88,12 @@ func (q quota) allocationBlock(now time.Time) (day, days int, ok bool) {
 	if elapsed < 0 {
 		return 0, 0, false
 	}
-	return int(elapsed / allocationDay), int((q.Length + allocationDay - 1) / allocationDay), true
+	days = allocationDays(q.Length)
+	day = int(elapsed / allocationDay)
+	if day >= days {
+		day = days - 1
+	}
+	return day, days, true
 }
 
 // windowStartAndLength resolves the current window from reset times. A
@@ -171,7 +185,7 @@ func (q quota) allowance(now time.Time) (dailyAllowance, bool) {
 	}
 	effective := quota{Left: q.Left, Reset: q.Reset, Length: plan.Length, CheckedAt: q.CheckedAt}
 	before := limit(plan.OpeningLeft)
-	days := int((plan.Length + allocationDay - 1) / allocationDay)
+	days := allocationDays(plan.Length)
 	perDay := 100 / float64(days)
 	// Carry is signed against the even-pace ideal at today's boundary:
 	// surplus is spent before today's allowance, deficit is repaid out of
@@ -204,11 +218,20 @@ func (q quota) allowance(now time.Time) (dailyAllowance, bool) {
 
 var plans = map[string]pacePlan{}
 
-func paceFile() string { return filepath.Join(filepath.Dir(positionFile), "pace-plans.json") }
+func paceFile() string {
+	if positionFile == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(positionFile), "pace-plans.json")
+}
 
 func loadPacePlans() {
+	path := paceFile()
+	if path == "" {
+		return
+	}
 	var saved map[string]pacePlan
-	if readJSON(paceFile(), &saved) == nil && saved != nil {
+	if readJSON(path, &saved) == nil && saved != nil {
 		plans = saved
 	}
 }
@@ -246,6 +269,9 @@ func rememberPacePlans(updates quotas, now time.Time) {
 		return
 	}
 	path := paceFile()
+	if path == "" {
+		return
+	}
 	if os.MkdirAll(filepath.Dir(path), 0700) != nil {
 		return
 	}

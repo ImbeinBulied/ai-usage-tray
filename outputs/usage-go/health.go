@@ -99,6 +99,18 @@ func providerSource(source quotas, name string) string {
 	}
 }
 
+func hasProviderData(source quotas, name string) bool {
+	prefix := name + "/"
+	for key := range source {
+		if strings.HasPrefix(key, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// recordProviderResult updates in-memory health state; callers persist once
+// via saveProviderHealth after setProviderNextAttempt.
 func recordProviderResult(selected refreshSelection, result refreshResult, now time.Time) {
 	for i, provider := range providers {
 		if !selected[i] {
@@ -107,7 +119,7 @@ func recordProviderResult(selected refreshSelection, result refreshResult, now t
 		health := &providerStatus[i]
 		health.Checking = false
 		health.LastAttempt = now
-		if result.Success[i] {
+		if result.Success[i] && result.Errors[i] == "" {
 			health.LastSuccess = now
 			health.LastError = ""
 			health.ConsecutiveFailures = 0
@@ -115,10 +127,13 @@ func recordProviderResult(selected refreshSelection, result refreshResult, now t
 		} else {
 			health.LastError = result.Errors[i]
 			health.ConsecutiveFailures++
-			health.Source = "Cached"
+			if hasProviderData(result.Data, provider.name) {
+				health.Source = providerSource(result.Data, provider.name)
+			} else {
+				health.Source = "Cached"
+			}
 		}
 	}
-	saveProviderHealth()
 }
 
 // setProviderNextAttempt updates in-memory state only; the caller saves
